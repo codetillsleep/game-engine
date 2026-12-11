@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
   "numpy>=1.26",
   "trimesh>=4.5",
-  "pygltflib>=1.16",
+  "pygltflib>=1.16.5",
   "Pillow>=11.0",
 ]
 
