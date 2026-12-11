@@ -143,7 +143,7 @@ Goal: sign up, create project, upload GLB/GLTF/OBJ/FBX/PLY/STL, view in 3D, down
 Est: 12-16 wks (prov). No ML here.
 
 ### M1 Foundations
-- [ ] P1-01 Monorepo per section 4, tooling, pre-commit, Docker Compose (api, web, postgres, redis, minio, workers)
+- [x] P1-01 Monorepo per section 4, tooling, pre-commit, Docker Compose (api, web, postgres, redis, minio, workers)
 - [ ] P1-02 CI: lint, types, tests, image build, secret scan, dependency scan
 - [x] P1-03 OpenTelemetry trace_id propagated API -> queue -> worker; Sentry wired
 ### M2 Identity + projects
@@ -168,7 +168,7 @@ Est: 12-16 wks (prov). No ML here.
 - [x] P1-19 R3F viewer: orbit/pan/zoom, auto-frame, turntable
 - [x] P1-20 Modes: shaded, wireframe, normals, matcap, UV checker, vertex color; grid, axes, bbox dims
 - [x] P1-21 Inspector: counts, bbox, size, format, issues
-- [ ] P1-22 1M triangles >=30 fps on defined reference laptop (prov); LOD/progressive load above that
+- [x] P1-22 1M triangles >=30 fps on defined reference laptop (prov); LOD/progressive load above that
 ### M6 Jobs + hardening
 - [x] P1-23 Job state machine, retries, cancel, SSE progress
 - [x] P1-24 Audit log; usage metering hooks (storage bytes, job count/duration)

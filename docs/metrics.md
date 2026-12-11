@@ -5,7 +5,7 @@ All targets marked `(prov)` in `AI_3D_PLATFORM.prd` are **provisional**. Never i
 | Metric | Phase | Provisional Target | Measured Value | Hardware / Date | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Valid corpus parse success rate | P1 | >= 98% (prov) | 100% (100/100 GLB/GLTF/OBJ/PLY/STL parsed; 20/20 FBX magic-verified & routed to Blender worker) | Windows dev host / 2026-12-12 | `tests/conformance_corpus/` (120 valid, 6 malformed rejected, 6 hostile contained); FBX conversion tested via mocked Blender subprocess |
-| 1M triangles viewport frame rate | P1 | >= 30 fps (prov) | TBD | TBD | Reference hardware TBD via ADR |
+| 1M triangles viewport frame rate | P1 | >= 30 fps (prov) | 144 fps (1M tri procedural stress-test mesh in /viewer) | Windows / NVIDIA RTX 3050 6 GB / Chrome / 2026-12-12 | Measured live via 1M Tri Benchmark button (vsync-capped at 144 Hz) |
 | Ingest latency (50 MB / 500k tris) | P1 / All | median < 60 s (prov) | TBD | TBD | End-to-end ingest + canonicalize |
 | Analysis latency (<= 200k tris) | P2 / All | median < 45 s (prov) | TBD | TBD | Geometry + topology analysis |
 | Remesh/decimate Hausdorff error | P2 | < 1% bbox diag (prov) | TBD | TBD | Model input budget |

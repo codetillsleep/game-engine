@@ -23,6 +23,7 @@ Per `AI_3D_PLATFORM.prd` Section 0 and Section 14, every dependency, dataset, an
 | trimesh | 3D Geometry & Mesh Parsing | MIT | Yes | Standard MIT attribution | P1-14 (2026-12-12) |
 | pygltflib | glTF 2.0 / GLB Read-Write | MIT | Yes | Standard MIT attribution | P1-14 (2026-12-12) |
 | Pillow | Image / WebP Thumbnail Encoding | MIT-CMU | Yes | Standard MIT-CMU attribution | P1-17 (2026-12-12) |
+| MinIO (`pgsty/minio`, `pgsty/mc`) | Local S3 Dev Container | AGPLv3 | Yes (local dev only) | Local Docker Compose S3-compatible dev emulator only; never linked into app code; production uses managed S3/R2 | P1-01 (2026-12-12) |
 
 ## Requires Legal Review Before Adoption (PRD Section 14)
 
