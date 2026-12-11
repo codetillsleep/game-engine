@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+
+# Binary 3D assets, images, and numpy archives
+*.glb binary
+*.fbx binary
+*.stl binary
+*.ply binary
+*.webp binary
+*.png binary
+*.jpg binary
+*.npz binary

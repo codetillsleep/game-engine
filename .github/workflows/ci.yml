@@ -1,0 +1,172 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python-lint-types-tests:
+    name: Python Lint, Typecheck & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install workspace packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install \
+            -e packages/meshcore \
+            -e packages/rigcore \
+            -e packages/providers \
+            -e "apps/api[dev]" \
+            -e "workers/cpu[dev]" \
+            -e "workers/gpu[dev]" \
+            -e "workers/blender[dev]"
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+      - name: Mypy strict typecheck
+        run: mypy packages/meshcore/src packages/rigcore/src packages/providers/src apps/api/src
+
+      - name: Pytest suite
+        run: pytest
+
+  web-lint-types-tests:
+    name: Web Lint, Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install web dependencies
+        run: |
+          if [ -f apps/web/package-lock.json ]; then
+            npm --prefix apps/web ci
+          else
+            npm --prefix apps/web install
+          fi
+
+      - name: ESLint
+        run: npm --prefix apps/web run lint
+
+      - name: TypeScript typecheck
+        run: npm --prefix apps/web run typecheck
+
+      - name: Vitest unit tests
+        run: npm --prefix apps/web run test
+
+      - name: Next.js production build
+        run: npm --prefix apps/web run build
+
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dependency-scan:
+    name: Dependency & Config Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Python dependency audit
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip install \
+            -e packages/meshcore \
+            -e packages/rigcore \
+            -e packages/providers \
+            -e apps/api \
+            -e workers/cpu \
+            -e workers/gpu \
+            -e workers/blender
+          pip-audit
+
+      - name: Web dependency audit
+        run: |
+          if [ -f apps/web/package-lock.json ]; then
+            npm --prefix apps/web audit --audit-level=high
+          fi
+
+      - name: Trivy filesystem & IaC scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+  docker-build-and-scan:
+    name: Docker Build & Scan (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    needs: [python-lint-types-tests, web-lint-types-tests]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: api
+            dockerfile: infra/docker/api.Dockerfile
+          - service: web
+            dockerfile: infra/docker/web.Dockerfile
+          - service: worker-cpu
+            dockerfile: infra/docker/worker-cpu.Dockerfile
+          - service: worker-blender
+            dockerfile: infra/docker/worker-blender.Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: true
+          tags: ai3d-${{ matrix.service }}:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan built image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: image
+          image-ref: ai3d-${{ matrix.service }}:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"

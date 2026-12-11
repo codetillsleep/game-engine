@@ -1,0 +1,401 @@
+# AI 3D PLATFORM — DEVELOPMENT PRD
+Format: plain Markdown in a .prd file. Written to be read by coding agents (Antigravity) and humans.
+Version 0.1 | Status: build spec | Date: 2026-12-12
+
+---------------------------------------------------------------------
+## 0. HOW TO USE THIS FILE (READ FIRST, AGENT)
+---------------------------------------------------------------------
+- This file is the source of truth. If code and this file disagree, stop and ask.
+- Work ONE phase at a time, ONE milestone at a time. Do not start Phase N+1 until Phase N "Done When" is true.
+- Each task has an ID (e.g. P1-03). Commit messages and PRs reference the task ID.
+- Tick a task `[x]` only when its acceptance check passes, not when code is written.
+- Before writing code for a task: (1) restate the task, (2) list files you will touch, (3) write the test first when feasible.
+- Never invent numbers. Targets marked (prov) are provisional; measure, then record the real value in /docs/metrics.md.
+- Prefer existing libraries/models over writing from scratch (see section 3). Check licenses before adding any model, dataset, or dependency; record in /docs/licenses.md.
+- Do not train on user data. Ever, unless consent flag is true.
+- When uncertain about scope: do the smaller thing, leave a TODO(task-id), and list it in your summary.
+
+Suggested Antigravity setup (my understanding of its conventions; adjust to your version):
+- Keep this file at repo root as `AI_3D_PLATFORM.prd`.
+- Put the section 0 + section 2 + section 4 rules into your workspace rules (e.g. `.agent/rules/`), and point agents at this file for task lists.
+- Give each agent in the Agent Manager one milestone (e.g. "P1-M3 upload + storage"), not a whole phase.
+
+---------------------------------------------------------------------
+## 1. PRODUCT IN ONE PARAGRAPH
+---------------------------------------------------------------------
+Web platform to upload/generate, analyze, repair, AUTO-RIG, animate, and export 3D models.
+Core differentiator = proprietary AI auto-rigging: from a mesh, predict joints, skeleton hierarchy,
+bone orientation, and per-vertex skin weights, then validate and let users correct.
+Humanoids first. Everything else (text/image-to-3D, retopo, UV, textures, text-to-motion) is INTEGRATED, not built from scratch.
+
+MVP (closed beta, end of Phase 3): upload -> analyze -> auto-rig humanoid -> deformation test -> correct -> export GLB/FBX.
+
+Non-goals: sculpting/modeling suite, game engine, cloth/hair sim, facial rigs, native apps, marketplace, building a foundation text-to-3D model.
+
+---------------------------------------------------------------------
+## 2. STACK (FIXED UNLESS A TASK SAYS OTHERWISE)
+---------------------------------------------------------------------
+Frontend : Next.js, React, TypeScript (strict), Tailwind, Three.js + React Three Fiber (+ drei)
+Backend  : Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2 + Alembic, Celery, Redis, PostgreSQL
+AI/ML    : PyTorch, CUDA, PyTorch Geometric, NumPy, Open3D, Trimesh (libigl, xatlas optional)
+3D proc  : Blender LTS headless (bpy) in a SEPARATE container/process (GPL isolation), glTF tooling, FBX via Blender
+Infra    : Docker, Docker Compose (local), Kubernetes + Terraform (Phase 5), S3-compatible storage, GitHub Actions
+Obs      : OpenTelemetry, Prometheus, Grafana, Sentry
+MLOps    : MLflow (or W&B) + DVC
+
+Rules:
+- Python: ruff + mypy strict on core packages, pytest. TS: eslint + tsc strict, Vitest, Playwright.
+- API: REST, prefix /v1, OpenAPI generated from FastAPI, RFC 9457 errors, cursor pagination, Idempotency-Key on creating POSTs.
+- Heavy work NEVER in a request thread: API validates -> writes job row -> enqueues Celery task.
+- Large files go browser -> object storage via presigned multipart. Never proxy through the API.
+- Load model weights only from safetensors with checksum verification. No untrusted pickle.
+- Parsers and Blender run sandboxed: non-root, no outbound network, CPU/mem/time limits.
+- Every record has org_id. Every query is org-scoped. Add a cross-tenant test for every new endpoint.
+
+---------------------------------------------------------------------
+## 3. BUILD vs INTEGRATE
+---------------------------------------------------------------------
+BUILD (proprietary) : joint prediction, skeleton/hierarchy/roll, skin weight prediction, rig validators, correction UI, mesh classifier + landmarks.
+INTEGRATE (open src): trimesh/open3d/libigl (geometry, repair), Blender QuadriFlow (retopo), xatlas or Blender UV, ClamAV (scan).
+INTEGRATE (models/APIs, behind a provider interface; VERIFY LICENSE FIRST):
+  - image/text-to-3D candidates: TripoSR, Stable Fast 3D, TRELLIS, Hunyuan3D 2.x, InstantMesh, or a commercial API
+  - text-to-motion candidates: MDM, MoMask, T2M-GPT class (check training-data license; fallback = licensed mocap library + blending)
+  - texturing: diffusion-based multi-view texturing (license per model)
+BUY: Stripe + Razorpay (payments), transactional email.
+
+---------------------------------------------------------------------
+## 4. REPO LAYOUT (create in P1-01)
+---------------------------------------------------------------------
+```
+/apps/web                 Next.js app
+/apps/api                 FastAPI app (modules: auth, projects, assets, jobs, rigs, billing)
+/workers/cpu              Celery CPU workers (ingest, canonicalize, analyze, repair)
+/workers/gpu              Celery GPU workers (inference)
+/workers/blender          Blender container + scripts (versioned)
+/packages/meshcore        CanonicalMesh, parsers, serializers, geometry features (shared by train + serve)
+/packages/rigcore         Rig schema, templates (H-Core, H-Full), validators, retarget maps
+/packages/providers       GenerationProvider / MotionProvider adapters
+/ml                       training, eval, configs, benchmarks (NOT imported by apps)
+/infra                    docker, compose, terraform, k8s
+/docs                     metrics.md, licenses.md, adr/, runbooks/
+/tests                    conformance corpus, golden meshes, golden characters
+```
+meshcore is the single feature library used offline AND online (prevents training/serving skew).
+
+---------------------------------------------------------------------
+## 5. CONTRACTS (do not change without an ADR in /docs/adr)
+---------------------------------------------------------------------
+### 5.1 CanonicalMesh
+```
+vertices          float32 [N,3]   meters
+faces             int32   [M,3]   triangles, CCW
+face_to_polygon   int32   [M]     original polygon index
+vertex_normals    float32 [N,3]
+face_normals      float32 [M,3]
+uv                float32 [L,2] + loop_to_vertex int32 [L]   (optional)
+vertex_colors     uint8   [N,4]                              (optional)
+materials/textures  JSON + image refs (PBR metallic-roughness)
+skeleton/skin     optional; bone_parents int32[J], rest_matrices float32[J,4,4],
+                  skin_idx int32[N,K], skin_w float32[N,K]  (K<=8 internal, <=4 export)
+transform_to_source float64 [4,4]
+meta              JSON: source_format, units, sha256, schema_version, topology stats, warnings
+```
+Conventions: right-handed, +Y up, +Z forward, meters. Hash = SHA-256 of canonical arrays in deterministic order.
+Storage: canonical.npz + canonical.json sidecar + preview.glb (Draco/meshopt) + thumbnail.webp.
+Every stored schema carries schema_version.
+
+### 5.2 Model input representations (built in meshcore, seeded, deterministic, inverse transform stored)
+- point cloud: N in {2048,4096,8192,16384}; xyz, normal, curvature, face id
+- mesh graph: node = vertex [pos, normal, mean/gauss curvature, density]; edges = faces + kNN; edge = [length, dihedral, rel pos]
+- voxel/sparse grid: 64^3..128^3 occupancy or SDF
+- multi-view renders: depth/normal/silhouette
+- skeleton graph: joints (xyz,type,side), bones (length, quaternion)
+
+### 5.3 Humanoid landmarks (24)
+head_top, chin, neck_base, shoulder_L/R, elbow_L/R, wrist_L/R, hand_tip_L/R, chest, mid_spine, pelvis,
+hip_L/R, knee_L/R, ankle_L/R, toe_L/R.  Stored as id, xyz, confidence, method.
+
+### 5.4 Rig
+Templates: H-Core (~24 bones, no fingers), H-Full (~60-65 bones incl. fingers/toes).
+Single root = hips. Canonical names with _L/_R. Mapping tables to Unity Humanoid + Blender Rigify.
+rig.json: {schema_version, template, units, up, forward, bones[{id,name,parent,head,tail,roll_deg,confidence}],
+skin{format:sparse,max_influences:8,file:weights.npz}, provenance{model,model_version,input_sha256}}.
+Export: max 4 influences, weights sum=1 (+-1e-4), prune <0.01.
+
+### 5.5 Job
+states: queued | running | succeeded | failed | cancelled. Fields: id, org_id, type, input_refs, output_refs,
+progress, error_code, pipeline_version, model_version, trace_id. Progress via SSE (Redis pub/sub).
+Jobs are idempotent and retry-safe. Job state lives in Postgres, not Redis.
+
+### 5.6 Provider interfaces
+GenerationProvider.generate(inputs, options) -> mesh + {cost, latency, seed, model_version, license_tag}
+MotionProvider.generate(prompt, duration) -> clip on canonical skeleton
+All provider outputs are re-validated and normalized to CanonicalMesh before use.
+
+### 5.7 Storage key layout
+{org}/{project}/{asset}/{version}/ original.<ext>, canonical.npz, canonical.json, preview.glb, thumbnail.webp,
+analysis.json, features/*.npz, rigs/{rig_id}/{rv}/{rig.json,weights.npz,posetests/*,export/*}
+
+---------------------------------------------------------------------
+## 6. PHASE 1 — PLATFORM FOUNDATION
+---------------------------------------------------------------------
+Goal: sign up, create project, upload GLB/GLTF/OBJ/FBX/PLY/STL, view in 3D, download normalized GLB.
+Est: 12-16 wks (prov). No ML here.
+
+### M1 Foundations
+- [ ] P1-01 Monorepo per section 4, tooling, pre-commit, Docker Compose (api, web, postgres, redis, minio, workers)
+- [ ] P1-02 CI: lint, types, tests, image build, secret scan, dependency scan
+- [x] P1-03 OpenTelemetry trace_id propagated API -> queue -> worker; Sentry wired
+### M2 Identity + projects
+- [x] P1-04 Register/verify email/login; Argon2id; reset token single-use, <=60 min; Google+GitHub OAuth
+- [x] P1-05 Access JWT <=15 min + rotating refresh (httpOnly cookie); logout revokes
+- [x] P1-06 Orgs + roles Owner/Admin/Editor/Viewer; personal org at signup; RBAC matrix tests
+- [x] P1-07 Project CRUD, soft delete, 30-day restore; dashboard (search, sort, 24/page)
+### M3 Upload + storage
+- [x] P1-08 initUpload/completeUpload presigned multipart, resumable, 500 MB max (plan-configurable)
+- [x] P1-09 Type detection by magic bytes + parser (not extension); reject mismatches
+- [x] P1-10 ZIP bundles (GLTF+bin, OBJ+MTL): block path traversal; limits 2 GB uncompressed, 500 entries
+- [x] P1-11 ClamAV scan before any processing; EICAR test quarantined
+- [x] P1-12 asset + asset_versions tables, signed downloads (<=15 min)
+### M4 Parsing + canonical mesh
+- [x] P1-13 meshcore: CanonicalMesh + serializer (section 5.1)
+- [x] P1-14 Parsers: GLB/GLTF, OBJ, PLY, STL (trimesh/pygltflib); FBX via Blender worker
+- [x] P1-15 Unit/axis normalization, triangulation, original file kept untouched
+- [x] P1-16 Extract materials/textures/vertex colors; detect existing skeleton/skin/animation (read-only)
+- [x] P1-17 preview.glb (Draco/meshopt) + 512px WebP thumbnail
+- [x] P1-18 Conformance corpus: >=20 valid files per format + malformed + hostile (zip bomb, traversal)
+### M5 Viewport
+- [x] P1-19 R3F viewer: orbit/pan/zoom, auto-frame, turntable
+- [x] P1-20 Modes: shaded, wireframe, normals, matcap, UV checker, vertex color; grid, axes, bbox dims
+- [x] P1-21 Inspector: counts, bbox, size, format, issues
+- [ ] P1-22 1M triangles >=30 fps on defined reference laptop (prov); LOD/progressive load above that
+### M6 Jobs + hardening
+- [x] P1-23 Job state machine, retries, cancel, SSE progress
+- [x] P1-24 Audit log; usage metering hooks (storage bytes, job count/duration)
+- [x] P1-25 Internal admin: look up users/jobs, requeue/cancel
+- [x] P1-26 Fault injection: kill worker / drop broker mid-job -> no lost or duplicated results
+
+API: POST /v1/auth/{register,login,refresh,logout,password/reset}; GET/POST /v1/projects; GET/PATCH/DELETE /v1/projects/{id};
+POST /v1/projects/{id}/assets:initUpload; POST /v1/assets/{id}:completeUpload; GET /v1/assets/{id}[/versions|/download];
+GET /v1/jobs/{id}; GET /v1/jobs/{id}/events (SSE); POST /v1/jobs/{id}:cancel
+
+DONE WHEN:
+- all six formats upload, parse, and display; >=98% parse success on valid corpus (prov); 100% hostile files contained
+- 500 MB upload resumes after forced network drop
+- zero cross-tenant reads in authz suite
+- canonical bbox round-trip within 1e-5 relative
+- CI green, alpha deployed
+
+---------------------------------------------------------------------
+## 7. PHASE 2 — AI MESH INTELLIGENCE
+---------------------------------------------------------------------
+Goal: understand meshes; build data + benchmark infra for rigging. Est: 12-20 wks (prov). Start dataset work at end of P1.
+
+### M1 Geometry/topology
+- [ ] P2-01 adjacency, components, boundary loops, face adjacency
+- [ ] P2-02 manifold/watertight, Euler/genus, non-manifold edges/verts, degenerate faces, duplicate verts, winding
+- [ ] P2-03 bbox, area, volume, centroid, PCA axes, bilateral symmetry plane + score
+- [ ] P2-04 normals, mean/Gaussian curvature (float64), histograms; test on sphere/cylinder/torus
+- [ ] P2-05 Analysis Report JSON (versioned), auto-run after ingest, cached by input hash + pipeline version
+### M2 Validation + repair
+- [ ] P2-06 Issue detection with error/warn/info; rig-readiness score 0-100 (documented rubric)
+- [ ] P2-07 Repair ops (merge dupes, drop degenerate, fix winding, fill small holes, drop loose parts, split non-manifold); each creates NEW version + change log; original untouched
+- [ ] P2-08 Repair UI: highlight issues in viewport, Auto-fix, per-issue toggles
+- [ ] P2-09 Remesh/decimate to triangle budget for model inputs (Hausdorff <1% bbox diag, prov)
+### M3 Data program
+- [ ] P2-10 Ingestion CLI: license tag, dedupe, quality filter; no license record => excluded
+- [ ] P2-11 Annotation web tool (landmarks, joints, weights, QA) + guidelines
+- [ ] P2-12 Splits BY SOURCE ASSET/ARTIST (never random mesh); frozen golden test set; automated leakage check
+- [ ] P2-13 DVC dataset versioning; /docs/licenses.md ledger
+### M4 Representations
+- [ ] P2-14 meshcore builders for point cloud, graph, voxel; deterministic w/ seed; inverse transform stored
+- [ ] P2-15 NPZ + JSON/YAML metadata persistence; parity test: offline vs online features identical within 1e-6
+### M5 Baseline models
+- [ ] P2-16 Classifier (PointNet++ or DGCNN): humanoid / stylized humanoid / quadruped / creature / prop / vehicle / environment / unknown; temperature-scaled confidence; report ECE
+- [ ] P2-17 Pose (T/A/other), up-axis, facing
+- [ ] P2-18 Landmark detector v0 (24 pts + confidence); report normalized error per landmark
+- [ ] P2-19 OOD detection; model registry (dataset version, config, commit, metrics, license notes)
+### M6 Benchmark
+- [ ] P2-20 Harness: PointNet++, Point Transformer (v1-v3), DGCNN/EdgeConv or GAT (PyG), sparse-conv; identical splits, >=3 seeds, mean+-std
+- [ ] P2-21 Slice analysis; compute + data-volume plan for Phase 3; revised Phase 3 estimate; go/no-go memo
+
+API: POST /v1/assets/{id}:analyze; GET /v1/assets/{id}/analysis; POST /v1/assets/{id}:repair;
+GET /v1/assets/{id}/landmarks; PUT /v1/assets/{id}/classification (user override)
+
+DONE WHEN:
+- analysis report for 100% of ingested meshes; topology counts match golden values exactly
+- repair is reversible, original byte-identical
+- baselines measured on frozen held-out set with CIs; Phase 3 gates set FROM these numbers
+- benchmark report (>=4 architecture families) approved
+- 100% of dataset items have a license record
+
+---------------------------------------------------------------------
+## 8. PHASE 3 — PROPRIETARY AI AUTO-RIGGING  (HIGHEST RISK)
+---------------------------------------------------------------------
+Goal: humanoid auto-rig that beats classical baselines, always validated, user-correctable. Est: 24-40 wks (LOW confidence; re-estimate after P2 and after P3-M3).
+STRATEGY: ship the classical baseline FIRST (M2), then promote each learned component only if it beats the baseline on held-out data.
+
+Pipeline: ingest -> validate/repair -> classify+pose -> landmarks -> joints -> skeleton/hierarchy/roll -> skin weights -> refine -> validate + deformation tests -> correction UI -> export.
+Fallback: low model confidence => classical path (landmark-fitted template + Blender heat-diffusion weights), flag low-confidence, prompt correction.
+
+### M1 Spec + ground truth
+- [ ] P3-01 Define H-Core / H-Full, naming, Unity Humanoid + Rigify maps (packages/rigcore)
+- [ ] P3-02 Canonicalize ground-truth rigs onto templates; reject unmappable assets
+### M2 Classical baseline end to end (SHIPS AS FALLBACK)
+- [ ] P3-03 Landmark-fitted template joints
+- [ ] P3-04 Blender heat-diffusion weights (headless worker, pinned Blender)
+- [ ] P3-05 Validators v1 (see below) + 12-pose deformation tests + pose-strip render
+- [ ] P3-06 Export GLB (skin+skeleton), FBX (via Blender), rig JSON
+### M3 Joint prediction
+- [ ] P3-07 Template-conditioned H-Core joints: try (a) per-vertex offset voting + clustering, (b) transformer joint-token decoding
+- [ ] P3-08 Metrics: CD-J2J, CD-J2B, CD-B2B (normalized by bbox diag) vs landmark-template baseline
+- [ ] P3-09 Per-joint confidence, calibrated
+### M4 Hierarchy + roll
+- [ ] P3-10 Template-driven hierarchy; rule-based roll + learned residual; angular error metric
+- [ ] P3-11 Import tests in Blender, Unity, Unreal: no flipped axes
+### M5 Skin weights
+- [ ] P3-12 Mesh-graph GNN / point-transformer with bone-token cross-attention
+- [ ] P3-13 Loss = weight error + sparsity + Laplacian smoothness + deformation-aware term (random poses)
+- [ ] P3-14 Refinement: simplex projection, top-K prune, Laplacian smooth
+- [ ] P3-15 Metrics: weight L1, influence precision/recall @0.05, deformation error (posed vertex displacement / bbox diag); per slice
+- [ ] P3-16 Baselines to beat: Blender heat-diffusion, geodesic voxel binding (+ one published learned method if license allows)
+- [ ] P3-17 Training: AMP, DDP, fixed seeds, augmentation (random pose, scale/proportion jitter, noise, remesh, partial occlusion, mirror)
+### M6 Validation + deformation suite (parallel)
+- [ ] P3-18 Validators: single root, acyclic, L/R symmetry, bone length bounds, joints inside volume, weights normalized, no unweighted verts, <=4 influences on export, island coverage. Each returns a pass/fail CODE
+- [ ] P3-19 12+ poses: arm raise, elbow 90, knee bend, hip flex, spine twist, head turn... metrics: volume change, self-intersection, twist collapse, outlier displacement
+- [ ] P3-20 Golden characters regression set tracked every release
+### M7 Rig editor + correction (parallel)
+- [ ] P3-21 Skeleton overlay, bone select, per-bone weight heatmap, FK posing
+- [ ] P3-22 Joint move with symmetry mirror, rename, reparent (template limits), roll edit
+- [ ] P3-23 Re-solve weights after edits (cached features; 50k-tri mesh <30 s, prov)
+- [ ] P3-24 Weight tools: heatmap, smooth, normalize, mirror (MVP); brush paint (post-MVP)
+- [ ] P3-25 Rig versions, diff, revert (byte-identical); undo/redo >=50 steps
+- [ ] P3-26 Confidence overlay: low-confidence joints/regions highlighted
+### M8 Integration + closed beta
+- [ ] P3-27 Shadow mode (model path vs classical) -> promote on evidence; rollback <=15 min
+- [ ] P3-28 Eligibility gate: humanoid class conf >= threshold AND readiness >= threshold (or repairable); show reason if ineligible
+- [ ] P3-29 Opt-in correction capture -> QA queue (post-MVP); consents table enforced
+- [ ] P3-30 Closed beta w/ technical artists; final eval report + model cards
+
+POST-MVP (do not build now): stylized proportions, quadruped/creature, multi-mesh clothing, full brush painting, bone add/remove, template fitting.
+
+API: POST /v1/assets/{id}/rigs; GET /v1/rigs/{id}; PATCH /v1/rigs/{id}; POST /v1/rigs/{id}:reweight;
+GET /v1/rigs/{id}/versions; POST /v1/rigs/{id}:revert; GET /v1/rigs/{id}/validation; POST /v1/rigs/{id}/deformation-tests; POST /v1/rigs/{id}:export
+
+DONE WHEN:
+- learned joint/weight models beat classical baseline on held-out deformation error, else baseline stays shipped for that component
+- share of held-out humanoids passing ALL validators + deformation thresholds with NO manual edit meets the target fixed at end of P2 (starting hypothesis >=70%, prov)
+- 100% of DELIVERED rigs pass validators (failures blocked or flagged)
+- median rig time <3 min, p95 <8 min for <=100k tris on reference GPU (prov)
+- exported rigs import into Blender/Unity/Unreal: hierarchy correct, weights within 1e-3
+- adversarial inputs (wrong pose, missing limbs, accessories, non-humanoid) are declined or flagged, never silently rigged badly
+- no training on data without consent flag
+
+Research problems to expect (don't hide them): skin weight generalization across body/clothing/topology; inconsistent artist ground truth;
+stylized proportions; interior joints under clothing/hair; free-form skeletons (research track only, never blocks MVP).
+
+---------------------------------------------------------------------
+## 9. PHASE 4 — GENERATION + ANIMATION  (INTEGRATE, DON'T BUILD)
+---------------------------------------------------------------------
+Est: 16-24 wks (prov).
+### M1 Providers + safety
+- [ ] P4-01 GenerationProvider contract + adapters (recorded-fixture contract tests); routing + failover; per-provider cost/latency/license metadata
+- [ ] P4-02 Moderation on prompts, input images, outputs; blocklist; abuse report; review queue
+- [ ] P4-03 Provider evaluation rubric on fixed set (>=200 prompts/images): license, quality, geometry cleanliness, speed, VRAM, T-pose adherence
+### M2 Text/image to 3D
+- [ ] P4-04 Text-to-3D (prompt <=1000 chars; style, tri budget, T-pose option); preview then refine
+- [ ] P4-05 Image-to-3D (PNG/JPG <=20 MB, background removal, optional up to 4 views)
+- [ ] P4-06 Normalize outputs to CanonicalMesh; run P2 analysis; measure auto-rig success on generated humanoids
+### M3 Optimize / retopo / UV
+- [ ] P4-07 Decimation budgets (5k/10k/30k/100k)
+- [ ] P4-08 Retopology via Blender QuadriFlow; report quad ratio/valence; deformation test on samples
+- [ ] P4-09 UV unwrap (xatlas or Blender), packing, padding, stretch/coverage metrics
+### M4 Texturing
+- [ ] P4-10 Base color + baked normal (1K/2K/4K); full PBR and re-texture are POST-MVP
+### M5 Animation
+- [ ] P4-11 Preset clip library retargeted to user rigs
+- [ ] P4-12 Text-to-motion (3-10 s, 30 fps) on canonical skeleton; metrics: foot-sliding, jitter, joint-limit violations; user rating
+- [ ] P4-13 Retargeting (canonical, BVH/FBX/GLB, user rigs) with proportion compensation + foot IK lock
+- [ ] P4-14 Preview: play/pause/scrub/speed/loop/camera presets/root-motion toggle
+### M6 Export + beta
+- [ ] P4-15 Export GLB (mesh+rig+anim), FBX, OBJ, STL with engine presets (axis, scale, bone names); USD post-MVP
+- [ ] P4-16 Generation history, seeds, variations; credit estimate before job, deduct on success, refund on failure
+- [ ] P4-17 Export matrix test: formats x engine presets x Blender/Unity/Unreal
+
+API: POST /v1/generations/{text-to-3d,image-to-3d}; POST /v1/assets/{id}:{optimize,retopology,uv,texture};
+POST /v1/animations:generate; GET /v1/animation-library; POST /v1/rigs/{id}:retarget; POST /v1/assets/{id}:export
+
+DONE WHEN:
+- user goes prompt/image -> exported rigged animated humanoid in one session
+- every adopted model/provider has a recorded license approval covering commercial use
+- moderation blocks prohibited categories on red-team set at owner-defined rate
+- retargeted motion stays within joint limits and foot-sliding bound
+- credit estimates equal ledger deductions exactly
+
+---------------------------------------------------------------------
+## 10. PHASE 5 — PRODUCTION + LAUNCH
+---------------------------------------------------------------------
+Est: 12-16 wks (prov). Start payment onboarding + legal during Phase 4.
+- [ ] P5-01 Terraform prod + staging; K8s node pools (web, CPU, GPU, Blender); queue-depth autoscaling (e.g. KEDA)
+- [ ] P5-02 Postgres PITR (RPO 15 min, RTO 4 h prov), object-storage versioning + replication, quarterly restore drill
+- [ ] P5-03 Plans Free/Creator/Professional/Enterprise as DATA (entitlements/quotas/flags), not code
+- [ ] P5-04 Stripe + Razorpay; idempotent signed webhooks; invoices; tax; proration; dunning
+- [ ] P5-05 Append-only credit ledger; top-ups; rollover rules; user-visible ledger
+- [ ] P5-06 Public API: scoped keys (hashed, shown once), per-plan rate limits, usage endpoint, signed webhooks w/ retries, OpenAPI docs
+- [ ] P5-07 Orgs: invites, seats; SSO/SCIM post-MVP
+- [ ] P5-08 Ops console: users, refunds, moderation queue, feature flags, job/GPU monitor
+- [ ] P5-09 Security: pen test + retest, SBOM, privacy (consent, data export, account deletion), legal pages (ToS, Privacy, AUP, takedown)
+- [ ] P5-10 Alerts (error rate, queue age, GPU util, payment failures) each with runbook
+- [ ] P5-11 Load/soak at 2x forecast incl. scale-from-zero GPU; DR drill; game day
+- [ ] P5-12 Docs site, onboarding to first rigged asset, support flow, staged launch
+Endpoints: /v1/billing/*, /webhooks/{stripe,razorpay}, /v1/api-keys, /v1/webhooks, /v1/usage, /v1/credits/ledger, /v1/orgs/{id}/members|invites
+
+DONE WHEN: load test passes at 2x; restore drill meets RPO/RTO; no open high/critical pen-test findings;
+ledger reconciles with payment provider; legal sign-off; SLO monitoring + on-call live.
+
+---------------------------------------------------------------------
+## 11. CROSS-CUTTING REQUIREMENTS (apply to every phase)
+---------------------------------------------------------------------
+NFR (prov targets, enforce after measuring):
+- API read p95 <300 ms @100 rps; ingest 50 MB/500k tris median <60 s; analysis (<=200k tris) median <45 s
+- availability 99.5%/mo at GA; jobs retry-safe; no hard-delete before retention window
+- WCAG 2.2 AA for non-viewport UI; Chrome/Edge/Firefox/Safari latest two, WebGL2
+- >=80% line coverage on core services; reproducible builds (images pinned by digest)
+- GPU + storage cost per job measurable within 1% of cloud invoice (from Phase 4)
+SECURITY:
+- TLS 1.2+, encryption at rest, secrets in secret manager (never in repo/images)
+- sandboxed parsing/Blender; malware scan; safetensors + checksums; dependency/image/IaC scans in CI
+- cross-tenant tests on every endpoint; audit log for auth, key, delete, share events
+- training use of user data requires explicit revocable opt-in
+UX:
+- every job shows state, progress, plain-language failure + next action
+- undo/redo >=50 steps; confirmation on destructive actions; confidence visible in rig editor
+- viewport is the product: tools are contextual panels around a persistent 3D view
+
+---------------------------------------------------------------------
+## 12. TESTING MAP
+---------------------------------------------------------------------
+unit (pytest/Vitest) every commit | integration (containers) every commit | contract (Schemathesis, provider fixtures)
+e2e (Playwright) nightly | viewport perf on reference device | model eval on every candidate (held-out, per-slice, >=3 seeds)
+golden meshes (P2) + golden characters (P3) + cross-engine import (P3+) | load/soak + DR + pen test (P5)
+Severity: S1 data loss/cross-tenant/billing/down = block + hotfix; S2 core flow broken/systematic bad rigs = block; S3 workaround = owner+date; S4 backlog.
+
+---------------------------------------------------------------------
+## 13. DECISIONS STILL OPEN (resolve via ADR, do not guess)
+---------------------------------------------------------------------
+- cloud + GPU provider mix (decide in Phase 2)
+- amount/cost of commissioned ground-truth rigs and annotators (Phase 2 benchmark answers this)
+- which generation/motion models pass license review for commercial use
+- plan prices + credit costs (unit-economics model, Phases 4-5)
+- launch regions, data-residency commitments
+- reference hardware for viewport perf target
+- GPL/Blender and FBX-SDK legal review (use Blender-based FBX path until cleared)
+
+---------------------------------------------------------------------
+## 14. LICENSING WARNINGS (check before adding data/models)
+---------------------------------------------------------------------
+Review before any commercial training/use: Mixamo terms, ShapeNet, AMASS, SMPL family, per-item Objaverse licenses,
+RigNet-derived data (often copyrighted game assets), Hunyuan3D / Stable Fast 3D community licenses, Autodesk FBX SDK, Blender (GPL).
+Not legal advice; get counsel review. Log every decision in /docs/licenses.md.
+
+# END OF PRD

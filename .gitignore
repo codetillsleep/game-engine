@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+.venv/
+venv/
+env/
+build/
+dist/
+.eggs/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.cover
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+.turbo/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+playwright-report/
+test-results/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Docker & Local Data
+.docker-data/
+minio-data/
+postgres-data/
+
+# IDEs & OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# DVC & ML Weights / Large Artifacts
+.dvc/cache/
+.dvc/tmp/
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.bin
+ml/data/
+ml/runs/
+mlruns/
+
+# Large generated 3D artifacts (keep conformance corpus & golden fixtures tracked selectively)
+*.glb.tmp
+*.fbx.tmp

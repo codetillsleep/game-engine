@@ -1,0 +1,27 @@
+# Git & local environments
+.git
+.venv
+venv
+.env
+.env.*
+!.env.example
+
+# Python caches & artifacts
+__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Web caches & build outputs
+apps/web/node_modules
+apps/web/.next
+apps/web/out
+apps/web/playwright-report
+apps/web/test-results
+
+# ML datasets/runs & large test corpora
+ml/data
+ml/runs
+mlruns
+tests/conformance_corpus

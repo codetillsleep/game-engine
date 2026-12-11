@@ -1,0 +1,41 @@
+# License & Legal Review Ledger
+
+Per `AI_3D_PLATFORM.prd` Section 0 and Section 14, every dependency, dataset, and pretrained model must have its license verified and recorded here before adoption.
+
+## Core Platform Stack
+
+| Component / Model / Dataset | Type | License | Commercial Use Approved? | Isolation / Conditions | Reviewed By / Date |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Next.js / React | Framework | MIT | Yes | Standard MIT attribution | Init (2026-12-12) |
+| Three.js / R3F / drei | 3D Web | MIT | Yes | Standard MIT attribution | Init (2026-12-12) |
+| FastAPI / Pydantic / SQLAlchemy | Backend | MIT | Yes | Standard MIT attribution | Init (2026-12-12) |
+| Celery | Queue | BSD-3-Clause | Yes | JSON serializer only (no pickle) | Init (2026-12-12) |
+| PostgreSQL / Redis | Infra | PostgreSQL / RSALv2-SSPLv1 (check managed service) | Yes (self-hosted dev) | Review managed prod license before P5 | Init (2026-12-12) |
+| Blender LTS (`bpy`) | 3D Processing | GPLv3 | Conditional (process isolation) | Must run ONLY in isolated `/workers/blender` container/process; never linked/imported by `/apps` or `/packages`; legal review open (Section 13) | Init (2026-12-12) |
+| OpenTelemetry Python SDK & Instrumentation | Observability | Apache-2.0 | Yes | Standard Apache-2.0 attribution | P1-03 (2026-12-12) |
+| Sentry Python SDK | Error Tracking | MIT | Yes | Standard MIT attribution | P1-03 (2026-12-12) |
+| argon2-cffi | Password Hashing (Argon2id) | MIT | Yes | Standard MIT attribution | P1-04 (2026-12-12) |
+| PyJWT | JWT Signing & Verification | MIT | Yes | Standard MIT attribution | P1-05 (2026-12-12) |
+| email-validator | Email Syntax Validation | Unlicense | Yes | Public domain / Unlicense | P1-04 (2026-12-12) |
+| httpx | HTTP Client (OAuth & Tests) | BSD-3-Clause | Yes | Standard BSD-3-Clause attribution | P1-04 (2026-12-12) |
+| boto3 / botocore | S3-compatible Storage Client | Apache-2.0 | Yes | Standard Apache-2.0 attribution | P1-08 (2026-12-12) |
+| ClamAV (`clamd`) | Malware Scanning Daemon | GPLv2 | Conditional (network daemon) | Isolated container/service over TCP (`INSTREAM`); never linked/imported into app code | P1-11 (2026-12-12) |
+| trimesh | 3D Geometry & Mesh Parsing | MIT | Yes | Standard MIT attribution | P1-14 (2026-12-12) |
+| pygltflib | glTF 2.0 / GLB Read-Write | MIT | Yes | Standard MIT attribution | P1-14 (2026-12-12) |
+| Pillow | Image / WebP Thumbnail Encoding | MIT-CMU | Yes | Standard MIT-CMU attribution | P1-17 (2026-12-12) |
+
+## Requires Legal Review Before Adoption (PRD Section 14)
+
+Do NOT ingest, train on, or bundle any item below until counsel review is recorded and `Commercial Use Approved?` is explicitly `Yes`.
+
+| Component / Model / Dataset | Type | License Status | Commercial Use Approved? | Isolation / Conditions | Reviewed By / Date |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Mixamo | Dataset / Rigging | Proprietary ToS | Pending review | Do not scrape or train without counsel clearance | TBD |
+| ShapeNet | Dataset | Research / Non-commercial restrictions | Pending review | Non-commercial terms likely block commercial training | TBD |
+| AMASS | Mocap Dataset | Research / Non-commercial (most subsets) | Pending review | Check per-subset commercial terms | TBD |
+| SMPL / SMPL-X / SMPL-H | Body Models | Proprietary / Non-commercial license | Pending review | Requires commercial license agreement | TBD |
+| Objaverse / Objaverse-XL | Dataset | Per-item (CC-BY, CC0, etc.) | Pending review | Must filter strictly by per-item license tag | TBD |
+| RigNet-derived data | Dataset | Mixed / copyrighted game assets | Pending review | High copyright risk; requires strict audit | TBD |
+| Hunyuan3D 2.x | Gen Model | Community license (check MAU/revenue caps) | Pending review | Check commercial threshold & attribution | TBD |
+| Stable Fast 3D / TripoSR / TRELLIS | Gen Models | Stability AI Community / MIT / etc. | Pending review | Verify per-model commercial terms | TBD |
+| Autodesk FBX SDK | SDK | Proprietary Autodesk EULA | Pending review | Use Blender-based FBX path until cleared | TBD |

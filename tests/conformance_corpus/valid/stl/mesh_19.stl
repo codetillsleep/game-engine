@@ -1,0 +1,9 @@
+solid stl_19
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 2.9000000000000004 0 0
+      vertex 0 2.9000000000000004 0
+    endloop
+  endfacet
+endsolid stl_19

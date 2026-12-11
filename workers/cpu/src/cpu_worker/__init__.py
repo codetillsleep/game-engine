@@ -1,0 +1,1 @@
+"""Celery CPU worker package."""

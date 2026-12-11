@@ -1,0 +1,73 @@
+[project]
+name = "ai-3d-platform-workspace"
+version = "0.1.0"
+description = "Root Python tooling configuration for the AI 3D Platform monorepo."
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = [
+  "apps/api/src",
+  "packages/meshcore/src",
+  "packages/rigcore/src",
+  "packages/providers/src",
+  "workers/cpu/src",
+  "workers/gpu/src",
+  "workers/blender/src",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "S", "RUF"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Header"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**/*.py" = ["S101", "S105", "S106", "S107"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+warn_unused_configs = true
+mypy_path = [
+  "apps/api/src",
+  "packages/meshcore/src",
+  "packages/rigcore/src",
+  "packages/providers/src",
+]
+
+[[tool.mypy.overrides]]
+module = [
+  "celery",
+  "celery.*",
+  "opentelemetry.instrumentation.*",
+  "boto3",
+  "botocore.*",
+  "trimesh",
+  "trimesh.*",
+  "pygltflib",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = [
+  "tests",
+  "apps/api/tests",
+  "packages/meshcore/tests",
+  "packages/rigcore/tests",
+  "packages/providers/tests",
+  "workers/cpu/tests",
+  "workers/gpu/tests",
+  "workers/blender/tests",
+]
+pythonpath = [
+  "apps/api/src",
+  "packages/meshcore/src",
+  "packages/rigcore/src",
+  "packages/providers/src",
+  "workers/cpu/src",
+  "workers/gpu/src",
+  "workers/blender/src",
+]
