@@ -1,9 +1,8 @@
 "use client";
 
 import { Canvas } from "@react-three/fiber";
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { type DragEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { InspectorPanel } from "@/components/viewport/InspectorPanel";
@@ -12,7 +11,8 @@ import {
   type FocusTarget,
   SceneContent,
 } from "@/components/viewport/SceneContent";
-import { ViewportToolbar } from "@/components/viewport/ViewportToolbar";
+import { ViewPieMenu } from "@/components/viewport/ViewPieMenu";
+import { ViewportStatusBar, ViewportToolbar } from "@/components/viewport/ViewportToolbar";
 import { getAssetDownloadUrl, triggerAssetRepair } from "@/lib/api";
 import {
   applyClientSideRepair,
@@ -26,8 +26,10 @@ import {
   type MeshStats,
   type ProjectionMode,
   type RepairOpName,
+  resolveViewPieKey,
   selectLodStrategy,
   type ShadingMode,
+  type ViewPieAction,
   type ViewportIssue,
 } from "@/lib/viewport";
 
@@ -93,6 +95,12 @@ export function ViewportWorkspace() {
   const [xrayMode, setXrayMode] = useState(false);
   const [groundToFloor, setGroundToFloor] = useState(true);
   const [shiftHeld, setShiftHeld] = useState(false);
+  const [ctrlHeld, setCtrlHeld] = useState(false);
+  const [altHeld, setAltHeld] = useState(false);
+  const [viewPieOpen, setViewPieOpen] = useState(false);
+  const backtickHeldRef = useRef(false);
+  const viewPieOpenRef = useRef(false);
+  viewPieOpenRef.current = viewPieOpen;
   const [showGrid, setShowGrid] = useState(true);
   const [showAxes, setShowAxes] = useState(true);
   const [showBbox, setShowBbox] = useState(true);
@@ -248,11 +256,29 @@ export function ViewportWorkspace() {
     };
   }, [assetId, loadGlbBuffer]);
 
-  // Blender-style keyboard shortcuts & Shift pan tracking
+  const handleViewPieAction = useCallback(
+    (action: ViewPieAction) => {
+      if (action.type === "preset") {
+        triggerPreset(action.preset);
+      } else if (action.type === "toggle-projection") {
+        setProjectionMode((prev) => (prev === "perspective" ? "orthographic" : "perspective"));
+      } else if (action.type === "frame") {
+        setViewLabel("User");
+        setFrameTrigger((c) => c + 1);
+      }
+      setViewPieOpen(false);
+    },
+    [triggerPreset],
+  );
+
+  // Blender-style keyboard shortcuts, modifier tracking, and Backtick (`) View Pie Menu
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Shift") {
-        setShiftHeld(true);
+      if (event.key === "Shift") setShiftHeld(true);
+      if (event.key === "Control") setCtrlHeld(true);
+      if (event.key === "Alt") {
+        event.preventDefault();
+        setAltHeld(true);
       }
       if (
         event.target instanceof HTMLInputElement ||
@@ -260,6 +286,24 @@ export function ViewportWorkspace() {
         event.target instanceof HTMLSelectElement
       ) {
         return;
+      }
+
+      if (event.code === "Backquote" || event.key === "`" || event.key === "~") {
+        event.preventDefault();
+        if (!event.repeat) {
+          backtickHeldRef.current = true;
+          setViewPieOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      if (backtickHeldRef.current || viewPieOpenRef.current) {
+        const pieAction = resolveViewPieKey(event.key, event.code);
+        if (pieAction) {
+          event.preventDefault();
+          handleViewPieAction(pieAction);
+          return;
+        }
       }
 
       const keyLower = event.key.toLowerCase();
@@ -296,13 +340,19 @@ export function ViewportWorkspace() {
     }
 
     function onKeyUp(event: KeyboardEvent) {
-      if (event.key === "Shift") {
-        setShiftHeld(false);
+      if (event.key === "Shift") setShiftHeld(false);
+      if (event.key === "Control") setCtrlHeld(false);
+      if (event.key === "Alt") setAltHeld(false);
+      if (event.code === "Backquote" || event.key === "`" || event.key === "~") {
+        backtickHeldRef.current = false;
       }
     }
 
     function onBlur() {
       setShiftHeld(false);
+      setCtrlHeld(false);
+      setAltHeld(false);
+      backtickHeldRef.current = false;
     }
 
     window.addEventListener("keydown", onKeyDown);
@@ -313,7 +363,7 @@ export function ViewportWorkspace() {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [triggerPreset]);
+  }, [handleViewPieAction, triggerPreset]);
 
   const handleToggleIssueHighlight = useCallback((code: string) => {
     setHighlightedIssueCodes((prev) => {
@@ -403,11 +453,11 @@ export function ViewportWorkspace() {
     }
   }
 
-  const projLabel = projectionMode === "orthographic" ? "Ortho" : "Persp";
+  const projLabel = projectionMode === "orthographic" ? "Orthographic" : "Perspective";
 
   return (
     <div
-      className="relative h-screen w-screen overflow-hidden bg-[#2f3136] select-none"
+      className="flex h-screen w-screen flex-col overflow-hidden bg-[#2b2b2b] select-none"
       onMouseDown={(e) => {
         // Block Windows/Linux browser middle-click autoscroll icon so MMB orbits like Blender.
         if (e.button === 1) {
@@ -422,171 +472,157 @@ export function ViewportWorkspace() {
       onDragLeave={() => setDragActive(false)}
       onDrop={handleDrop}
     >
-      <Canvas dpr={lod.adaptiveDpr} gl={{ antialias: true, powerPreference: "high-performance" }}>
-        <SceneContent
-          rootObject={rootObject}
-          stats={stats}
-          shadingMode={shadingMode}
-          projectionMode={projectionMode}
-          groundToFloor={groundToFloor}
-          showGrid={showGrid}
-          showAxes={showAxes}
-          showBbox={showBbox}
-          turntable={turntable}
-          wireframeOverlay={wireframeOverlay}
-          xrayMode={xrayMode}
-          shiftHeld={shiftHeld}
-          frameTrigger={frameTrigger}
-          cameraPresetRequest={cameraPresetRequest}
-          highlightedIssueCodes={highlightedIssueCodes}
-          focusTarget={focusTarget}
-          onFpsSample={setFps}
-          onUserOrbitStart={() => setViewLabel("User")}
-        />
-      </Canvas>
+      {/* Top slim Blender 4.x Editor Header */}
+      <ViewportToolbar
+        shadingMode={shadingMode}
+        onShadingModeChange={setShadingMode}
+        projectionMode={projectionMode}
+        onToggleProjection={() =>
+          setProjectionMode((prev) => (prev === "perspective" ? "orthographic" : "perspective"))
+        }
+        wireframeOverlay={wireframeOverlay}
+        onToggleWireframeOverlay={() => setWireframeOverlay((v) => !v)}
+        xrayMode={xrayMode}
+        onToggleXrayMode={() => setXrayMode((v) => !v)}
+        groundToFloor={groundToFloor}
+        onToggleGroundToFloor={() => setGroundToFloor((v) => !v)}
+        showGrid={showGrid}
+        onToggleGrid={() => setShowGrid((v) => !v)}
+        showAxes={showAxes}
+        onToggleAxes={() => setShowAxes((v) => !v)}
+        showBbox={showBbox}
+        onToggleBbox={() => setShowBbox((v) => !v)}
+        turntable={turntable}
+        onToggleTurntable={() => setTurntable((v) => !v)}
+        onOpenViewPie={() => setViewPieOpen(true)}
+        onAutoFrame={() => {
+          setViewLabel("User");
+          setFrameTrigger((c) => c + 1);
+        }}
+        onResetDemo={() =>
+          replaceObject(createDefaultDemoHumanoidGroup(), "Canonical Demo Humanoid", {
+            format: "canonical",
+            fileSizeBytes: null,
+          })
+        }
+        onLoadDefectDemo={() =>
+          replaceObject(createDefectiveDemoMesh(), "Defective Demo Mesh", {
+            format: "defect-demo",
+            fileSizeBytes: null,
+          })
+        }
+        onRunStressTest={() =>
+          replaceObject(createStressTestMesh(1_000_000), "1M Triangle Stress Mesh", {
+            format: "benchmark",
+            fileSizeBytes: null,
+          })
+        }
+        onFileSelected={(file) => {
+          void handleFile(file);
+        }}
+      />
 
-      {/* Top-left Blender-style viewport header & quick axis presets */}
-      <div className="pointer-events-none absolute top-4 left-4 flex flex-col gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2.5 rounded-xl border border-neutral-700/80 bg-neutral-900/85 px-3 py-2 backdrop-blur">
-          <Link
-            href="/projects"
-            className="text-xs font-medium text-neutral-300 hover:text-white"
-          >
-            ← Projects
-          </Link>
-          <span aria-hidden="true" className="h-4 w-px bg-neutral-700" />
-          <Link
-            href="/annotate"
-            className="text-xs font-medium text-neutral-300 hover:text-white"
-          >
-            Annotate
-          </Link>
-          <span aria-hidden="true" className="h-4 w-px bg-neutral-700" />
-          <span className="font-mono text-xs font-semibold text-neutral-100">
-            {viewLabel} {projLabel}
-          </span>
-          {showBbox ? (
-            <span className="rounded bg-neutral-800 px-2 py-0.5 font-mono text-[11px] text-amber-300">
-              {stats.dimensions[0].toFixed(2)}m × {stats.dimensions[1].toFixed(2)}m ×{" "}
-              {stats.dimensions[2].toFixed(2)}m
+      {/* Main 3D Viewport Area */}
+      <div className="relative flex-1 overflow-hidden">
+        <Canvas dpr={lod.adaptiveDpr} gl={{ antialias: true, powerPreference: "high-performance" }}>
+          <SceneContent
+            rootObject={rootObject}
+            stats={stats}
+            shadingMode={shadingMode}
+            projectionMode={projectionMode}
+            groundToFloor={groundToFloor}
+            showGrid={showGrid}
+            showAxes={showAxes}
+            showBbox={showBbox}
+            turntable={turntable}
+            wireframeOverlay={wireframeOverlay}
+            xrayMode={xrayMode}
+            shiftHeld={shiftHeld}
+            ctrlHeld={ctrlHeld}
+            altHeld={altHeld}
+            frameTrigger={frameTrigger}
+            cameraPresetRequest={cameraPresetRequest}
+            highlightedIssueCodes={highlightedIssueCodes}
+            focusTarget={focusTarget}
+            onFpsSample={setFps}
+            onUserOrbitStart={() => setViewLabel("User")}
+            onFocusPoint={() => setViewLabel("Focus")}
+          />
+        </Canvas>
+
+        {/* Subtle Blender edge vignette */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 shadow-[inset_0_0_90px_rgba(0,0,0,0.35)]"
+        />
+
+        {/* Classic Blender top-left translucent viewport text overlay */}
+        <div className="pointer-events-none absolute top-3 left-3.5 z-10 flex flex-col gap-0.5 text-[11px] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+          <div className="flex items-center gap-2 font-medium text-[#e6e6e6]">
+            <span>
+              {viewLabel} {projLabel}
             </span>
-          ) : null}
-          <span aria-hidden="true" className="h-4 w-px bg-neutral-700" />
-          <div className="flex items-center gap-1 font-mono text-[10px]">
-            {(
-              [
-                { preset: "front", label: "1 Front" },
-                { preset: "right", label: "3 Right" },
-                { preset: "top", label: "7 Top" },
-              ] as const
-            ).map((btn) => (
-              <button
-                key={btn.preset}
-                type="button"
-                onClick={() => triggerPreset(btn.preset)}
-                className="rounded border border-neutral-700 px-1.5 py-0.5 text-neutral-300 hover:bg-neutral-800 hover:text-white"
-              >
-                {btn.label}
-              </button>
-            ))}
           </div>
+          <span className="font-mono text-[10px] text-[#b8b8b8]">
+            Tris: {stats.triangleCount.toLocaleString()} | Verts:{" "}
+            {stats.vertexCount.toLocaleString()} | {stats.dimensions[0].toFixed(2)} ×{" "}
+            {stats.dimensions[1].toFixed(2)} × {stats.dimensions[2].toFixed(2)} m
+          </span>
+          {loadError ? (
+            <div
+              role="alert"
+              className="pointer-events-auto mt-1.5 max-w-md rounded border border-red-800 bg-red-950/90 px-3 py-1.5 text-xs text-red-200"
+            >
+              {loadError}
+            </div>
+          ) : null}
         </div>
 
-        {loadError ? (
-          <div
-            role="alert"
-            className="pointer-events-auto max-w-md rounded-lg border border-red-800 bg-red-950/90 px-3 py-2 text-xs text-red-200"
-          >
-            {loadError}
+        {/* Right contextual inspector (Blender N-Panel) */}
+        <div className="absolute top-3 right-3 z-10">
+          <InspectorPanel
+            assetTitle={assetTitle}
+            stats={stats}
+            lod={lod}
+            fps={fps}
+            groundToFloor={groundToFloor}
+            collapsed={inspectorCollapsed}
+            onToggleCollapsed={() => setInspectorCollapsed((v) => !v)}
+            highlightedIssueCodes={highlightedIssueCodes}
+            onToggleIssueHighlight={handleToggleIssueHighlight}
+            xrayDefects={xrayMode}
+            onToggleXrayDefects={() => setXrayMode((v) => !v)}
+            onFocusIssue={handleFocusIssue}
+            selectedRepairOps={selectedRepairOps}
+            onToggleRepairOp={handleToggleRepairOp}
+            onAutoFix={() => {
+              void handleAutoFix();
+            }}
+            repairBusy={repairBusy}
+            canRestoreOriginal={originalSnapshot !== null}
+            onRestoreOriginal={handleRestoreOriginal}
+            repairBanner={repairBanner}
+          />
+        </div>
+
+        {dragActive ? (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-4 border-dashed border-[#4772b3] bg-[#1e2c42]/45 backdrop-blur-sm">
+            <p className="rounded bg-[#1d1d1d]/95 px-5 py-3 text-sm font-semibold text-[#e5e5e5] shadow-xl">
+              Drop .glb or .gltf model to inspect in 3D
+            </p>
           </div>
         ) : null}
       </div>
 
-      {/* Right contextual inspector (Blender N-Panel) */}
-      <div className="absolute top-4 right-4 z-10">
-        <InspectorPanel
-          assetTitle={assetTitle}
-          stats={stats}
-          lod={lod}
-          fps={fps}
-          groundToFloor={groundToFloor}
-          collapsed={inspectorCollapsed}
-          onToggleCollapsed={() => setInspectorCollapsed((v) => !v)}
-          highlightedIssueCodes={highlightedIssueCodes}
-          onToggleIssueHighlight={handleToggleIssueHighlight}
-          xrayDefects={xrayMode}
-          onToggleXrayDefects={() => setXrayMode((v) => !v)}
-          onFocusIssue={handleFocusIssue}
-          selectedRepairOps={selectedRepairOps}
-          onToggleRepairOp={handleToggleRepairOp}
-          onAutoFix={() => {
-            void handleAutoFix();
-          }}
-          repairBusy={repairBusy}
-          canRestoreOriginal={originalSnapshot !== null}
-          onRestoreOriginal={handleRestoreOriginal}
-          repairBanner={repairBanner}
-        />
-      </div>
+      {/* Bottom slim Blender Status Bar */}
+      <ViewportStatusBar fps={fps} />
 
-      {/* Bottom floating contextual toolbars */}
-      <div className="pointer-events-none absolute right-4 bottom-4 left-4 z-10 flex justify-center">
-        <ViewportToolbar
-          shadingMode={shadingMode}
-          onShadingModeChange={setShadingMode}
-          projectionMode={projectionMode}
-          onToggleProjection={() =>
-            setProjectionMode((prev) => (prev === "perspective" ? "orthographic" : "perspective"))
-          }
-          wireframeOverlay={wireframeOverlay}
-          onToggleWireframeOverlay={() => setWireframeOverlay((v) => !v)}
-          xrayMode={xrayMode}
-          onToggleXrayMode={() => setXrayMode((v) => !v)}
-          groundToFloor={groundToFloor}
-          onToggleGroundToFloor={() => setGroundToFloor((v) => !v)}
-          showGrid={showGrid}
-          onToggleGrid={() => setShowGrid((v) => !v)}
-          showAxes={showAxes}
-          onToggleAxes={() => setShowAxes((v) => !v)}
-          showBbox={showBbox}
-          onToggleBbox={() => setShowBbox((v) => !v)}
-          turntable={turntable}
-          onToggleTurntable={() => setTurntable((v) => !v)}
-          onAutoFrame={() => {
-            setViewLabel("User");
-            setFrameTrigger((c) => c + 1);
-          }}
-          onResetDemo={() =>
-            replaceObject(createDefaultDemoHumanoidGroup(), "Canonical Demo Humanoid", {
-              format: "canonical",
-              fileSizeBytes: null,
-            })
-          }
-          onLoadDefectDemo={() =>
-            replaceObject(createDefectiveDemoMesh(), "Defective Demo Mesh", {
-              format: "defect-demo",
-              fileSizeBytes: null,
-            })
-          }
-          onRunStressTest={() =>
-            replaceObject(createStressTestMesh(1_000_000), "1M Triangle Stress Mesh", {
-              format: "benchmark",
-              fileSizeBytes: null,
-            })
-          }
-          onFileSelected={(file) => {
-            void handleFile(file);
-          }}
-        />
-      </div>
-
-      {dragActive ? (
-        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-4 border-dashed border-sky-400 bg-sky-950/40 backdrop-blur-sm">
-          <p className="rounded-lg bg-neutral-950/90 px-5 py-3 text-sm font-semibold text-sky-200">
-            Drop .glb or .gltf model to inspect in 3D
-          </p>
-        </div>
-      ) : null}
+      {/* Backtick (`) Blender View Pie Menu */}
+      <ViewPieMenu
+        open={viewPieOpen}
+        projectionMode={projectionMode}
+        onAction={handleViewPieAction}
+      />
     </div>
   );
 }

@@ -2,11 +2,12 @@
 
 import { Canvas } from "@react-three/fiber";
 import Link from "next/link";
-import { type ChangeEvent, type DragEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type ChangeEvent, type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { AnnotateScene } from "@/components/annotate/AnnotateScene";
 import { type CameraPresetRequest } from "@/components/viewport/SceneContent";
+import { ViewPieMenu } from "@/components/viewport/ViewPieMenu";
 import {
   type AnnotationDocument,
   type AnnotationMode,
@@ -26,6 +27,8 @@ import {
   type CameraPreset,
   createDefaultDemoHumanoidGroup,
   type ProjectionMode,
+  resolveViewPieKey,
+  type ViewPieAction,
 } from "@/lib/viewport";
 
 const TABS: Array<{ id: AnnotationMode; label: string }> = [
@@ -90,6 +93,12 @@ export function AnnotateWorkspace() {
   const [xrayMode, setXrayMode] = useState(false);
   const [wireframeOverlay, setWireframeOverlay] = useState(false);
   const [shiftHeld, setShiftHeld] = useState(false);
+  const [ctrlHeld, setCtrlHeld] = useState(false);
+  const [altHeld, setAltHeld] = useState(false);
+  const [viewPieOpen, setViewPieOpen] = useState(false);
+  const backtickHeldRef = useRef(false);
+  const viewPieOpenRef = useRef(false);
+  viewPieOpenRef.current = viewPieOpen;
   const [frameTrigger, setFrameTrigger] = useState(0);
   const [cameraPresetRequest, setCameraPresetRequest] = useState<CameraPresetRequest | null>(null);
 
@@ -107,11 +116,29 @@ export function AnnotateWorkspace() {
     setCameraPresetRequest((prev) => ({ preset, nonce: (prev?.nonce ?? 0) + 1 }));
   }, []);
 
-  // Blender-style keyboard shortcuts & Shift pan tracking
+  const handleViewPieAction = useCallback(
+    (action: ViewPieAction) => {
+      if (action.type === "preset") {
+        triggerPreset(action.preset);
+      } else if (action.type === "toggle-projection") {
+        setProjectionMode((prev) => (prev === "perspective" ? "orthographic" : "perspective"));
+      } else if (action.type === "frame") {
+        setViewLabel("User");
+        setFrameTrigger((c) => c + 1);
+      }
+      setViewPieOpen(false);
+    },
+    [triggerPreset],
+  );
+
+  // Blender-style keyboard shortcuts, modifier tracking, and Backtick (`) View Pie Menu
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Shift") {
-        setShiftHeld(true);
+      if (event.key === "Shift") setShiftHeld(true);
+      if (event.key === "Control") setCtrlHeld(true);
+      if (event.key === "Alt") {
+        event.preventDefault();
+        setAltHeld(true);
       }
       if (
         event.target instanceof HTMLInputElement ||
@@ -119,6 +146,24 @@ export function AnnotateWorkspace() {
         event.target instanceof HTMLSelectElement
       ) {
         return;
+      }
+
+      if (event.code === "Backquote" || event.key === "`" || event.key === "~") {
+        event.preventDefault();
+        if (!event.repeat) {
+          backtickHeldRef.current = true;
+          setViewPieOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      if (backtickHeldRef.current || viewPieOpenRef.current) {
+        const pieAction = resolveViewPieKey(event.key, event.code);
+        if (pieAction) {
+          event.preventDefault();
+          handleViewPieAction(pieAction);
+          return;
+        }
       }
 
       const keyLower = event.key.toLowerCase();
@@ -150,13 +195,19 @@ export function AnnotateWorkspace() {
     }
 
     function onKeyUp(event: KeyboardEvent) {
-      if (event.key === "Shift") {
-        setShiftHeld(false);
+      if (event.key === "Shift") setShiftHeld(false);
+      if (event.key === "Control") setCtrlHeld(false);
+      if (event.key === "Alt") setAltHeld(false);
+      if (event.code === "Backquote" || event.key === "`" || event.key === "~") {
+        backtickHeldRef.current = false;
       }
     }
 
     function onBlur() {
       setShiftHeld(false);
+      setCtrlHeld(false);
+      setAltHeld(false);
+      backtickHeldRef.current = false;
     }
 
     window.addEventListener("keydown", onKeyDown);
@@ -167,7 +218,7 @@ export function AnnotateWorkspace() {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [triggerPreset]);
+  }, [handleViewPieAction, triggerPreset]);
 
   const handleSurfaceClick = useCallback(
     (point: THREE.Vector3) => {
@@ -288,11 +339,11 @@ export function AnnotateWorkspace() {
   }
 
   const activeLandmark = doc.landmarks[activeLandmarkId];
-  const projLabel = projectionMode === "orthographic" ? "Ortho" : "Persp";
+  const projLabel = projectionMode === "orthographic" ? "Orthographic" : "Perspective";
 
   return (
     <div
-      className="relative h-screen w-screen overflow-hidden bg-[#2f3136] text-xs text-neutral-200 select-none"
+      className="flex h-screen w-screen flex-col overflow-hidden bg-[#2b2b2b] text-xs text-[#dcdcdc] select-none"
       onMouseDown={(e) => {
         if (e.button === 1) {
           e.preventDefault();
@@ -306,120 +357,26 @@ export function AnnotateWorkspace() {
       onDragLeave={() => setDragActive(false)}
       onDrop={handleDrop}
     >
-      <Canvas dpr={[1, 2]} gl={{ antialias: true, powerPreference: "high-performance" }}>
-        <AnnotateScene
-          rootObject={rootObject}
-          meshBounds={meshBounds}
-          doc={doc}
-          mode={mode}
-          activeLandmarkId={activeLandmarkId}
-          activeBoneId={activeBoneId}
-          projectionMode={projectionMode}
-          groundToFloor={groundToFloor}
-          xrayMode={xrayMode}
-          wireframeOverlay={wireframeOverlay}
-          shiftHeld={shiftHeld}
-          frameTrigger={frameTrigger}
-          cameraPresetRequest={cameraPresetRequest}
-          onUserOrbitStart={() => setViewLabel("User")}
-          onSurfaceClick={handleSurfaceClick}
-        />
-      </Canvas>
-
-      {/* Top Blender-style header */}
-      <div className="pointer-events-none absolute top-4 left-4 z-10 flex flex-col gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border border-neutral-700/80 bg-neutral-900/85 px-3 py-2 backdrop-blur">
-          <Link href="/projects" className="font-medium text-neutral-300 hover:text-white">
-            ← Projects
-          </Link>
-          <span aria-hidden="true" className="h-4 w-px bg-neutral-700" />
-          <Link href="/viewer" className="font-medium text-neutral-300 hover:text-white">
-            3D Viewer
-          </Link>
-          <span aria-hidden="true" className="h-4 w-px bg-neutral-700" />
-          <span className="font-mono font-semibold text-neutral-100">
-            {viewLabel} {projLabel}
-          </span>
-          <span aria-hidden="true" className="h-4 w-px bg-neutral-700" />
-          <div className="flex items-center gap-1 font-mono text-[10px]">
-            {(
-              [
-                { preset: "front", label: "1 Front" },
-                { preset: "right", label: "3 Right" },
-                { preset: "top", label: "7 Top" },
-              ] as const
-            ).map((btn) => (
-              <button
-                key={btn.preset}
-                type="button"
-                onClick={() => triggerPreset(btn.preset)}
-                className="rounded border border-neutral-700 px-1.5 py-0.5 text-neutral-300 hover:bg-neutral-800 hover:text-white"
-              >
-                {btn.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() =>
-                setProjectionMode((prev) =>
-                  prev === "perspective" ? "orthographic" : "perspective",
-                )
-              }
-              className={`rounded border px-1.5 py-0.5 ${
-                projectionMode === "orthographic"
-                  ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                  : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
-              }`}
-            >
-              5 {projLabel}
-            </button>
+      {/* Top slim Blender 4.x Annotation Editor Header */}
+      <header className="flex h-9 w-full shrink-0 items-center justify-between gap-2 border-b border-[#111111] bg-[#1d1d1d] px-2.5 text-[11px] text-[#dcdcdc]">
+        <div className="flex items-center gap-1.5 overflow-x-auto">
+          <div className="flex items-center gap-1 rounded bg-[#282828] px-1.5 py-0.5">
+            <Link href="/projects" className="px-1.5 py-0.5 text-[#bdbdbd] hover:text-white">
+              Projects
+            </Link>
+            <span aria-hidden="true" className="text-[#4a4a4a]">
+              /
+            </span>
+            <Link href="/viewer" className="px-1.5 py-0.5 text-[#bdbdbd] hover:text-white">
+              3D Viewport
+            </Link>
+            <span aria-hidden="true" className="text-[#4a4a4a]">
+              /
+            </span>
+            <span className="px-1 font-semibold text-[#e5e5e5]">Annotate</span>
           </div>
-          <span aria-hidden="true" className="h-4 w-px bg-neutral-700" />
-          <button
-            type="button"
-            onClick={() => setGroundToFloor((v) => !v)}
-            className={`rounded border px-2 py-1 text-[11px] ${
-              groundToFloor
-                ? "border-emerald-500/60 bg-emerald-950/50 text-emerald-200"
-                : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
-            }`}
-          >
-            Ground (G)
-          </button>
-          <button
-            type="button"
-            onClick={() => setXrayMode((v) => !v)}
-            className={`rounded border px-2 py-1 text-[11px] ${
-              xrayMode
-                ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
-            }`}
-          >
-            X-Ray (Alt+Z)
-          </button>
-          <button
-            type="button"
-            onClick={() => setWireframeOverlay((v) => !v)}
-            className={`rounded border px-2 py-1 text-[11px] ${
-              wireframeOverlay
-                ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
-            }`}
-          >
-            Wire (Shift+Z)
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setViewLabel("User");
-              setFrameTrigger((c) => c + 1);
-            }}
-            className="rounded border border-neutral-700 px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
-          >
-            Frame (F)
-          </button>
-          <span aria-hidden="true" className="h-4 w-px bg-neutral-700" />
-          <label className="cursor-pointer rounded border border-neutral-700 px-2 py-1 hover:bg-neutral-800">
+
+          <label className="cursor-pointer rounded bg-[#282828] px-2 py-1 hover:bg-[#383838]">
             Load GLB
             <input
               type="file"
@@ -431,11 +388,11 @@ export function AnnotateWorkspace() {
           <button
             type="button"
             onClick={handleExportJson}
-            className="rounded bg-sky-500 px-2.5 py-1 font-semibold text-neutral-950 hover:bg-sky-400"
+            className="rounded bg-[#4772b3] px-2.5 py-1 font-semibold text-white hover:bg-[#5680c2]"
           >
             Export JSON
           </button>
-          <label className="cursor-pointer rounded border border-neutral-700 px-2 py-1 hover:bg-neutral-800">
+          <label className="cursor-pointer rounded bg-[#282828] px-2 py-1 hover:bg-[#383838]">
             Import JSON
             <input
               type="file"
@@ -444,44 +401,153 @@ export function AnnotateWorkspace() {
               className="sr-only"
             />
           </label>
+          <button
+            type="button"
+            onClick={() => setViewPieOpen(true)}
+            title="Open Blender View Pie Menu (Backtick `)"
+            className="rounded bg-[#282828] px-2 py-1 font-mono text-[10px] hover:bg-[#4772b3] hover:text-white"
+          >
+            View (`)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewLabel("User");
+              setFrameTrigger((c) => c + 1);
+            }}
+            className="rounded bg-[#282828] px-2 py-1 text-[#cfcfcf] hover:bg-[#383838]"
+          >
+            Frame (F)
+          </button>
         </div>
-        {statusMessage ? (
-          <span className="pointer-events-auto w-fit rounded-lg border border-neutral-700/80 bg-neutral-900/90 px-3 py-2 text-sky-300 backdrop-blur">
-            {statusMessage}
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setGroundToFloor((v) => !v)}
+            className={`rounded px-2 py-1 text-[10px] ${
+              groundToFloor
+                ? "bg-[#4772b3] text-white"
+                : "bg-[#282828] text-[#9e9e9e] hover:bg-[#383838]"
+            }`}
+          >
+            Ground
+          </button>
+          <button
+            type="button"
+            onClick={() => setWireframeOverlay((v) => !v)}
+            className={`rounded px-2 py-1 text-[10px] ${
+              wireframeOverlay
+                ? "bg-[#4772b3] text-white"
+                : "bg-[#282828] text-[#cfcfcf] hover:bg-[#383838]"
+            }`}
+          >
+            Wire
+          </button>
+          <button
+            type="button"
+            onClick={() => setXrayMode((v) => !v)}
+            className={`rounded px-2 py-1 text-[10px] ${
+              xrayMode
+                ? "bg-[#4772b3] text-white"
+                : "bg-[#282828] text-[#cfcfcf] hover:bg-[#383838]"
+            }`}
+          >
+            X-Ray
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setProjectionMode((prev) =>
+                prev === "perspective" ? "orthographic" : "perspective",
+              )
+            }
+            className={`rounded px-2 py-1 font-mono text-[10px] ${
+              projectionMode === "orthographic"
+                ? "bg-[#4772b3] text-white"
+                : "bg-[#282828] text-[#cfcfcf] hover:bg-[#383838]"
+            }`}
+          >
+            {projectionMode === "orthographic" ? "Ortho" : "Persp"}
+          </button>
+        </div>
+      </header>
+
+      <div className="relative flex-1 overflow-hidden">
+        <Canvas dpr={[1, 2]} gl={{ antialias: true, powerPreference: "high-performance" }}>
+          <AnnotateScene
+            rootObject={rootObject}
+            meshBounds={meshBounds}
+            doc={doc}
+            mode={mode}
+            activeLandmarkId={activeLandmarkId}
+            activeBoneId={activeBoneId}
+            projectionMode={projectionMode}
+            groundToFloor={groundToFloor}
+            xrayMode={xrayMode}
+            wireframeOverlay={wireframeOverlay}
+            shiftHeld={shiftHeld}
+            ctrlHeld={ctrlHeld}
+            altHeld={altHeld}
+            frameTrigger={frameTrigger}
+            cameraPresetRequest={cameraPresetRequest}
+            onUserOrbitStart={() => setViewLabel("User")}
+            onFocusPoint={() => setViewLabel("Focus")}
+            onSurfaceClick={handleSurfaceClick}
+          />
+        </Canvas>
+
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 shadow-[inset_0_0_90px_rgba(0,0,0,0.35)]"
+        />
+
+        {/* Blender-style top-left overlay text */}
+        <div className="pointer-events-none absolute top-3 left-3.5 z-10 flex flex-col gap-1 text-[11px] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+          <span className="font-medium text-[#e6e6e6]">
+            {viewLabel} {projLabel}
           </span>
-        ) : null}
-      </div>
+          <span className="font-mono text-[10px] text-[#b8b8b8]">
+            Landmarks: {qaResult.landmarkCoverage} · Asymmetry:{" "}
+            {qaResult.maxSymmetryErrorM.toFixed(3)} m
+          </span>
+          {statusMessage ? (
+            <span className="pointer-events-auto mt-1 w-fit rounded border border-[#3d3d3d] bg-[#222222]/92 px-2.5 py-1 text-[11px] text-[#9ec5f8] backdrop-blur">
+              {statusMessage}
+            </span>
+          ) : null}
+        </div>
 
-      {/* Right Annotation Studio Panel (Blender N-Panel) */}
-      {panelCollapsed ? (
-        <button
-          type="button"
-          onClick={() => setPanelCollapsed(false)}
-          title="Show Annotation Panel (N)"
-          className="absolute top-4 right-4 z-10 rounded-lg border border-neutral-700 bg-neutral-900/85 px-3 py-1.5 text-xs font-medium text-neutral-200 backdrop-blur hover:bg-neutral-800"
-        >
-          N-Panel (N)
-        </button>
-      ) : (
-        <aside className="absolute top-4 right-4 z-10 flex max-h-[calc(100vh-2rem)] w-88 flex-col gap-3 overflow-y-auto rounded-xl border border-neutral-700/80 bg-neutral-900/90 p-4 backdrop-blur">
-          <div className="flex items-center justify-between gap-2 border-b border-neutral-800 pb-2">
-            <h1 className="truncate text-sm font-semibold text-neutral-100">{doc.assetName}</h1>
-            <div className="flex items-center gap-1.5">
-              <span className="rounded bg-neutral-800 px-2 py-0.5 font-mono text-[10px]">
-                {qaResult.landmarkCoverage}
-              </span>
-              <button
-                type="button"
-                onClick={() => setPanelCollapsed(true)}
-                title="Collapse N-Panel (N)"
-                className="rounded border border-neutral-700 px-2 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800"
-              >
-                Hide
-              </button>
+        {/* Right Annotation Studio Panel (Blender N-Panel) */}
+        {panelCollapsed ? (
+          <button
+            type="button"
+            onClick={() => setPanelCollapsed(false)}
+            title="Show Annotation Panel (N)"
+            className="absolute top-3 right-3 z-10 rounded border border-[#141414] bg-[#282828]/95 px-2.5 py-1 text-[11px] font-medium text-[#dcdcdc] shadow-lg backdrop-blur hover:bg-[#353535]"
+          >
+            N-Panel (N)
+          </button>
+        ) : (
+          <aside className="absolute top-3 right-3 z-10 flex max-h-[calc(100vh-5.5rem)] w-88 flex-col gap-3 overflow-y-auto rounded-md border border-[#141414] bg-[#282828]/95 p-3.5 text-[#dcdcdc] shadow-2xl backdrop-blur">
+            <div className="flex items-center justify-between gap-2 border-b border-[#1c1c1c] pb-2">
+              <h1 className="truncate text-sm font-semibold text-[#f0f0f0]">{doc.assetName}</h1>
+              <div className="flex items-center gap-1.5">
+                <span className="rounded bg-[#1f1f1f] px-2 py-0.5 font-mono text-[10px]">
+                  {qaResult.landmarkCoverage}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPanelCollapsed(true)}
+                  title="Collapse N-Panel (N)"
+                  className="rounded border border-[#3d3d3d] bg-[#1f1f1f] px-2 py-0.5 text-[10px] text-[#cfcfcf] hover:bg-[#383838]"
+                >
+                  Hide
+                </button>
+              </div>
             </div>
-          </div>
 
-        <div role="tablist" className="grid grid-cols-4 gap-1 rounded-lg bg-neutral-900 p-1">
+        <div role="tablist" className="grid grid-cols-4 gap-1 rounded bg-[#1f1f1f] p-1">
           {TABS.map((tab) => (
             <button
               key={tab.id}
@@ -489,10 +555,10 @@ export function AnnotateWorkspace() {
               role="tab"
               aria-selected={mode === tab.id}
               onClick={() => setMode(tab.id)}
-              className={`rounded-md py-1.5 text-[11px] font-medium ${
+              className={`rounded py-1.5 text-[11px] font-medium ${
                 mode === tab.id
-                  ? "bg-sky-500 text-neutral-950"
-                  : "text-neutral-300 hover:bg-neutral-800"
+                  ? "bg-[#4772b3] text-white"
+                  : "text-[#bdbdbd] hover:bg-[#383838]"
               }`}
             >
               {tab.label}
@@ -773,12 +839,32 @@ export function AnnotateWorkspace() {
       )}
 
       {dragActive ? (
-        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-4 border-dashed border-sky-400 bg-sky-950/40 backdrop-blur-sm">
-          <p className="rounded-lg bg-neutral-950/90 px-5 py-3 text-sm font-semibold text-sky-200">
-            Drop .glb or .gltf model to annotate landmarks, joints & weights
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-4 border-dashed border-[#4772b3] bg-[#1e2c42]/45 backdrop-blur-sm">
+          <p className="rounded bg-[#1d1d1d]/95 px-5 py-3 text-sm font-semibold text-[#e5e5e5] shadow-xl">
+            Drop .glb or .gltf model to annotate landmarks, joints &amp; weights
           </p>
         </div>
       ) : null}
+      </div>
+
+      {/* Bottom slim Blender Status Bar */}
+      <footer className="flex h-6 w-full shrink-0 items-center justify-between border-t border-[#111111] bg-[#1d1d1d] px-3 font-mono text-[10px] text-[#9a9a9a]">
+        <div className="flex items-center gap-3 overflow-hidden whitespace-nowrap">
+          <span>LMB Click: Place / Paint</span>
+          <span>MMB: Orbit</span>
+          <span>Shift+MMB: Pan</span>
+          <span>Ctrl+MMB / Wheel: Zoom</span>
+          <span className="text-[#ff9933]">Alt+RMB: Focus Edge</span>
+          <span className="text-[#7fa7e0]">`: View Pie (`+F/R/L/T/B/O)</span>
+        </div>
+        <span>N: Panel</span>
+      </footer>
+
+      <ViewPieMenu
+        open={viewPieOpen}
+        projectionMode={projectionMode}
+        onAction={handleViewPieAction}
+      />
     </div>
   );
 }

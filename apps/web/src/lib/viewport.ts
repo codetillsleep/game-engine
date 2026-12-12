@@ -175,6 +175,72 @@ export function computeAxisPresetCamera(
   };
 }
 
+export const BLENDER_ORBIT_CONFIG = {
+  zoomSpeed: 0.38,
+  rotateSpeed: 0.68,
+  panSpeed: 0.75,
+  dampingFactor: 0.12,
+} as const;
+
+export type ViewPieAction =
+  | { type: "preset"; preset: CameraPreset }
+  | { type: "toggle-projection" }
+  | { type: "frame" }
+  | { type: "close" };
+
+export function resolveViewPieKey(key: string, code?: string): ViewPieAction | null {
+  const lower = key.toLowerCase();
+  if (lower === "f") return { type: "preset", preset: "front" };
+  if (lower === "b") return { type: "preset", preset: "back" };
+  if (lower === "r") return { type: "preset", preset: "right" };
+  if (lower === "l") return { type: "preset", preset: "left" };
+  if (lower === "t") return { type: "preset", preset: "top" };
+  if (lower === "o" || lower === "d") return { type: "preset", preset: "bottom" };
+  if (lower === "p" || key === "5" || code === "Numpad5") {
+    return { type: "toggle-projection" };
+  }
+  if (lower === "a" || key === "." || code === "NumpadDecimal") {
+    return { type: "frame" };
+  }
+  if (key === "Escape") return { type: "close" };
+  return null;
+}
+
+export function computeFocusOnPointFraming(
+  hitPoint: [number, number, number],
+  currentPos: [number, number, number],
+  currentTarget: [number, number, number],
+  modelRadius: number,
+): CameraFraming {
+  const hit = new THREE.Vector3(hitPoint[0], hitPoint[1], hitPoint[2]);
+  const pos = new THREE.Vector3(currentPos[0], currentPos[1], currentPos[2]);
+  const target = new THREE.Vector3(currentTarget[0], currentTarget[1], currentTarget[2]);
+
+  const dir = pos.clone().sub(target);
+  if (dir.lengthSq() < 1e-8) {
+    dir.set(0.35, 0.25, 0.9);
+  }
+  dir.normalize();
+
+  const currDist = Math.max(pos.distanceTo(target), 0.04);
+  const shiftDist = hit.distanceTo(target);
+  const comfortableClose = Math.max(modelRadius * 0.55, 0.28);
+  const minClose = Math.max(modelRadius * 0.12, 0.06);
+
+  const targetDist =
+    shiftDist < Math.max(modelRadius * 0.06, 0.03)
+      ? Math.max(currDist * 0.6, minClose)
+      : Math.min(currDist, comfortableClose);
+
+  const nextPos = hit.clone().addScaledVector(dir, targetDist);
+  return {
+    position: [nextPos.x, nextPos.y, nextPos.z],
+    target: [hit.x, hit.y, hit.z],
+    near: Math.max(targetDist * 0.002, 0.002),
+    far: Math.max(targetDist * 80, 150),
+  };
+}
+
 const TOPOLOGY_CHECK_FACE_LIMIT = 100_000;
 const MAX_HIGHLIGHT_POINTS_FLOATS = 2_000 * 3;
 const MAX_HIGHLIGHT_EDGE_FLOATS = 12_000 * 6;

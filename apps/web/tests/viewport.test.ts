@@ -2,8 +2,10 @@ import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
   applyClientSideRepair,
+  BLENDER_ORBIT_CONFIG,
   computeAutoFrameCamera,
   computeAxisPresetCamera,
+  computeFocusOnPointFraming,
   createDefaultDemoHumanoidGroup,
   createDefectiveDemoMesh,
   createStressTestMesh,
@@ -11,6 +13,7 @@ import {
   createUvCheckerDataTexture,
   formatBytes,
   inspectThreeObject,
+  resolveViewPieKey,
   selectLodStrategy,
 } from "../src/lib/viewport";
 
@@ -388,5 +391,53 @@ describe("mesh inspector and procedural shading textures", () => {
     expect(after.issues.map((i) => i.code)).not.toContain("DEGENERATE_FACES");
     expect(after.issues.map((i) => i.code)).not.toContain("LOOSE_PARTS");
     expect(after.triangleCount).toBe(7);
+  });
+
+  it("maps Blender Backtick View Pie keys (`+f/`+r/`+l/`+t/`+b/`+o/p/a/Esc) accurately", () => {
+    expect(BLENDER_ORBIT_CONFIG.zoomSpeed).toBeLessThan(0.5);
+    expect(resolveViewPieKey("f")).toEqual({ type: "preset", preset: "front" });
+    expect(resolveViewPieKey("F")).toEqual({ type: "preset", preset: "front" });
+    expect(resolveViewPieKey("r")).toEqual({ type: "preset", preset: "right" });
+    expect(resolveViewPieKey("l")).toEqual({ type: "preset", preset: "left" });
+    expect(resolveViewPieKey("t")).toEqual({ type: "preset", preset: "top" });
+    expect(resolveViewPieKey("b")).toEqual({ type: "preset", preset: "back" });
+    expect(resolveViewPieKey("o")).toEqual({ type: "preset", preset: "bottom" });
+    expect(resolveViewPieKey("d")).toEqual({ type: "preset", preset: "bottom" });
+    expect(resolveViewPieKey("p")).toEqual({ type: "toggle-projection" });
+    expect(resolveViewPieKey("5", "Numpad5")).toEqual({ type: "toggle-projection" });
+    expect(resolveViewPieKey("a")).toEqual({ type: "frame" });
+    expect(resolveViewPieKey(".", "NumpadDecimal")).toEqual({ type: "frame" });
+    expect(resolveViewPieKey("Escape")).toEqual({ type: "close" });
+    expect(resolveViewPieKey("q")).toBeNull();
+  });
+
+  it("focuses camera onto clicked edge/surface point via computeFocusOnPointFraming", () => {
+    const clicked: [number, number, number] = [0.22, 1.45, 0.08];
+    const farPos: [number, number, number] = [0, 1.0, 4.0];
+    const oldTarget: [number, number, number] = [0, 0.9, 0];
+
+    const firstFocus = computeFocusOnPointFraming(clicked, farPos, oldTarget, 1.0);
+    expect(firstFocus.target).toEqual(clicked);
+    const distFirst = Math.hypot(
+      firstFocus.position[0] - firstFocus.target[0],
+      firstFocus.position[1] - firstFocus.target[1],
+      firstFocus.position[2] - firstFocus.target[2],
+    );
+    expect(distFirst).toBeLessThan(1.0);
+    expect(distFirst).toBeCloseTo(0.55, 2);
+
+    // Repeating Alt+RMB at the same point tightens closer smoothly
+    const secondFocus = computeFocusOnPointFraming(
+      clicked,
+      firstFocus.position,
+      firstFocus.target,
+      1.0,
+    );
+    const distSecond = Math.hypot(
+      secondFocus.position[0] - secondFocus.target[0],
+      secondFocus.position[1] - secondFocus.target[1],
+      secondFocus.position[2] - secondFocus.target[2],
+    );
+    expect(distSecond).toBeLessThan(distFirst);
   });
 });

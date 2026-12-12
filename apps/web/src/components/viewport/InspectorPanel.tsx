@@ -59,7 +59,7 @@ export function InspectorPanel({
         type="button"
         onClick={onToggleCollapsed}
         title="Show Inspector N-Panel (N)"
-        className="rounded-lg border border-neutral-700 bg-neutral-900/85 px-3 py-1.5 text-xs font-medium text-neutral-200 backdrop-blur hover:bg-neutral-800"
+        className="rounded border border-[#141414] bg-[#282828]/95 px-2.5 py-1 text-[11px] font-medium text-[#dcdcdc] shadow-lg backdrop-blur hover:bg-[#353535]"
       >
         N-Panel (N)
       </button>
@@ -69,21 +69,21 @@ export function InspectorPanel({
   return (
     <aside
       aria-label="Mesh inspector"
-      className="flex max-h-[calc(100vh-5rem)] w-80 flex-col gap-4 overflow-y-auto rounded-xl border border-neutral-700/80 bg-neutral-900/90 p-4 text-xs text-neutral-200 backdrop-blur"
+      className="flex max-h-[calc(100vh-6rem)] w-80 flex-col gap-3 overflow-y-auto rounded-md border border-[#141414] bg-[#282828]/95 p-3.5 text-xs text-[#dcdcdc] shadow-2xl backdrop-blur"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-neutral-800 pb-2.5">
+      <div className="flex items-center justify-between gap-2 border-b border-[#1c1c1c] pb-2">
         <div className="min-w-0">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-            Inspector (N)
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#9e9e9e]">
+            Item Properties (N)
           </p>
-          <h2 className="truncate text-sm font-semibold text-neutral-100">{assetTitle}</h2>
+          <h2 className="truncate text-sm font-semibold text-[#f0f0f0]">{assetTitle}</h2>
         </div>
         <button
           type="button"
           onClick={onToggleCollapsed}
           aria-label="Collapse inspector"
           title="Collapse N-Panel (N)"
-          className="rounded border border-neutral-700 px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
+          className="rounded border border-[#3d3d3d] bg-[#1f1f1f] px-2 py-0.5 text-[10px] text-[#cfcfcf] hover:bg-[#383838]"
         >
           Hide (N)
         </button>
@@ -91,73 +91,73 @@ export function InspectorPanel({
 
       <section className="space-y-2">
         <div className="flex items-center justify-between">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9e9e9e]">
             Geometry Counts
           </h3>
           <span
             className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
               fps !== null && fps >= 30
-                ? "bg-emerald-950 text-emerald-300"
-                : "bg-neutral-800 text-neutral-300"
+                ? "bg-emerald-950/80 text-emerald-300"
+                : "bg-[#1f1f1f] text-[#b8b8b8]"
             }`}
           >
             {fps !== null ? `${fps} FPS` : "Measuring FPS"}
           </span>
         </div>
 
-        <dl className="grid grid-cols-2 gap-2 rounded-lg border border-neutral-800 bg-neutral-900/60 p-2.5">
+        <dl className="grid grid-cols-2 gap-2 rounded border border-[#383838] bg-[#1f1f1f] p-2.5">
           <div>
-            <dt className="text-[10px] text-neutral-400">Triangles</dt>
+            <dt className="text-[10px] text-[#9e9e9e]">Triangles</dt>
             <dd className="font-mono text-sm font-semibold">
               {stats.triangleCount.toLocaleString()}
             </dd>
           </div>
           <div>
-            <dt className="text-[10px] text-neutral-400">Vertices</dt>
+            <dt className="text-[10px] text-[#9e9e9e]">Vertices</dt>
             <dd className="font-mono text-sm font-semibold">
               {stats.vertexCount.toLocaleString()}
             </dd>
           </div>
           <div>
-            <dt className="text-[10px] text-neutral-400">Sub-meshes</dt>
+            <dt className="text-[10px] text-[#9e9e9e]">Sub-meshes</dt>
             <dd className="font-mono text-xs">{stats.meshCount}</dd>
           </div>
           <div>
-            <dt className="text-[10px] text-neutral-400">LOD Mode</dt>
+            <dt className="text-[10px] text-[#9e9e9e]">LOD Mode</dt>
             <dd className="font-mono text-xs uppercase">{lod.tier}</dd>
           </div>
         </dl>
-        <p className="text-[11px] text-neutral-400">{lod.reason}</p>
+        <p className="text-[11px] text-[#9e9e9e]">{lod.reason}</p>
       </section>
 
       <section className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-            Bounding Box (Meters, +Y Up)
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9e9e9e]">
+            Bounding Box (+Y Up)
           </h3>
           {groundToFloor && Math.abs(stats.bboxMin[1]) > 0.005 ? (
-            <span className="rounded bg-emerald-950/70 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+            <span className="rounded bg-[#1e3528] px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
               Grounded ({-stats.bboxMin[1] >= 0 ? "+" : ""}
               {(-stats.bboxMin[1]).toFixed(2)}m Y)
             </span>
           ) : null}
         </div>
-        <div className="rounded-lg border border-neutral-800 bg-neutral-900/60 p-2.5 font-mono text-[11px] space-y-1">
+        <div className="space-y-1 rounded border border-[#383838] bg-[#1f1f1f] p-2.5 font-mono text-[11px]">
           <div className="flex justify-between">
-            <span className="text-neutral-400">Size (W×H×D):</span>
+            <span className="text-[#9e9e9e]">Size (W×H×D):</span>
             <span>
               {stats.dimensions[0].toFixed(2)} × {stats.dimensions[1].toFixed(2)} ×{" "}
               {stats.dimensions[2].toFixed(2)} m
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-neutral-400">Min:</span>
+            <span className="text-[#9e9e9e]">Min:</span>
             <span>
               [{stats.bboxMin.map((v) => v.toFixed(2)).join(", ")}]
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-neutral-400">Max:</span>
+            <span className="text-[#9e9e9e]">Max:</span>
             <span>
               [{stats.bboxMax.map((v) => v.toFixed(2)).join(", ")}]
             </span>
@@ -166,10 +166,10 @@ export function InspectorPanel({
       </section>
 
       <section className="space-y-1.5">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-          Source & Attributes
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9e9e9e]">
+          Source &amp; Attributes
         </h3>
-        <div className="flex justify-between rounded-lg border border-neutral-800 bg-neutral-900/60 px-2.5 py-2">
+        <div className="flex justify-between rounded border border-[#383838] bg-[#1f1f1f] px-2.5 py-2">
           <span>
             Format: <strong className="uppercase">{stats.format}</strong>
           </span>
@@ -186,8 +186,8 @@ export function InspectorPanel({
               key={attr.label}
               className={`rounded px-2 py-0.5 text-[10px] font-medium ${
                 attr.ok
-                  ? "border border-emerald-800 bg-emerald-950/60 text-emerald-300"
-                  : "border border-neutral-800 bg-neutral-900 text-neutral-500"
+                  ? "border border-emerald-800/80 bg-[#1e3528] text-emerald-300"
+                  : "border border-[#383838] bg-[#1f1f1f] text-[#808080]"
               }`}
             >
               {attr.label}: {attr.ok ? "Yes" : "No"}
@@ -198,13 +198,13 @@ export function InspectorPanel({
 
       <section className="space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9e9e9e]">
             Rig Readiness ({stats.rigReadiness.score}/100)
           </h3>
           <span
             className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${
               stats.rigReadiness.grade === "ready"
-                ? "bg-emerald-950 text-emerald-300"
+                ? "bg-[#1e3528] text-emerald-300"
                 : stats.rigReadiness.grade === "needs_repair"
                   ? "bg-amber-950 text-amber-300"
                   : "bg-red-950 text-red-300"
@@ -215,7 +215,7 @@ export function InspectorPanel({
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#9e9e9e]">
             Issues ({stats.issues.length})
           </h4>
           <div className="flex items-center gap-1.5">
@@ -227,8 +227,8 @@ export function InspectorPanel({
                 title="Show defects through solid surfaces"
                 className={`rounded border px-2 py-1 text-[10px] font-medium ${
                   xrayDefects
-                    ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                    : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
+                    ? "border-[#6a95d6] bg-[#4772b3] text-white"
+                    : "border-[#3d3d3d] bg-[#1f1f1f] text-[#cfcfcf] hover:bg-[#383838]"
                 }`}
               >
                 X-Ray: {xrayDefects ? "On" : "Off"}
@@ -238,9 +238,9 @@ export function InspectorPanel({
               <button
                 type="button"
                 onClick={onRestoreOriginal}
-                className="rounded border border-neutral-700 px-2 py-1 text-[10px] font-medium text-neutral-200 hover:bg-neutral-800"
+                className="rounded border border-[#3d3d3d] bg-[#1f1f1f] px-2 py-1 text-[10px] font-medium text-[#e5e5e5] hover:bg-[#383838]"
               >
-                Restore Original
+                Restore
               </button>
             ) : null}
             {stats.issues.some((i) => i.repairOp !== null) ? (
@@ -248,7 +248,7 @@ export function InspectorPanel({
                 type="button"
                 disabled={repairBusy || selectedRepairOps.size === 0}
                 onClick={onAutoFix}
-                className="rounded bg-sky-500 px-2.5 py-1 text-[10px] font-semibold text-neutral-950 hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+                className="rounded bg-[#4772b3] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#5680c2] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {repairBusy ? "Fixing..." : "Auto-fix"}
               </button>

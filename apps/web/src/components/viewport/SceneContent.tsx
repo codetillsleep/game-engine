@@ -8,14 +8,16 @@ import {
   OrthographicCamera,
   PerspectiveCamera,
 } from "@react-three/drei";
-import { useFrame, useThree } from "@react-three/fiber";
-import { type ComponentRef, useEffect, useMemo, useRef } from "react";
+import { type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import {
+  BLENDER_ORBIT_CONFIG,
   type CameraFraming,
   type CameraPreset,
   computeAutoFrameCamera,
   computeAxisPresetCamera,
+  computeFocusOnPointFraming,
   createCircularPointTexture,
   createStudioMatcapDataTexture,
   createUvCheckerDataTexture,
@@ -36,6 +38,19 @@ export interface CameraPresetRequest {
   nonce: number;
 }
 
+interface CameraGlideAnim {
+  elapsed: number;
+  duration: number;
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  startTarget: THREE.Vector3;
+  endTarget: THREE.Vector3;
+  startZoom: number;
+  endZoom: number;
+  near: number;
+  far: number;
+}
+
 interface SceneContentProps {
   rootObject: THREE.Object3D;
   stats: MeshStats;
@@ -49,12 +64,15 @@ interface SceneContentProps {
   wireframeOverlay: boolean;
   xrayMode: boolean;
   shiftHeld: boolean;
+  ctrlHeld: boolean;
+  altHeld: boolean;
   frameTrigger: number;
   cameraPresetRequest: CameraPresetRequest | null;
   highlightedIssueCodes: Set<string>;
   focusTarget: FocusTarget | null;
   onFpsSample: (fps: number) => void;
   onUserOrbitStart: () => void;
+  onFocusPoint?: (point: [number, number, number]) => void;
 }
 
 function cloneMaterialWithXray(mat: THREE.Material, xray: boolean): THREE.Material {
@@ -81,18 +99,24 @@ export function SceneContent({
   wireframeOverlay,
   xrayMode,
   shiftHeld,
+  ctrlHeld,
+  altHeld,
   frameTrigger,
   cameraPresetRequest,
   highlightedIssueCodes,
   focusTarget,
   onFpsSample,
   onUserOrbitStart,
+  onFocusPoint,
 }: SceneContentProps) {
   const { size } = useThree();
   const perspRef = useRef<THREE.PerspectiveCamera | null>(null);
   const orthoRef = useRef<THREE.OrthographicCamera | null>(null);
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const pivotRef = useRef<THREE.Group>(null);
+  const animRef = useRef<CameraGlideAnim | null>(null);
+  const cursorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [focusCursorPos, setFocusCursorPos] = useState<[number, number, number] | null>(null);
   const prevProjectionRef = useRef<ProjectionMode>(projectionMode);
   const groundOffsetY = groundToFloor ? -stats.bboxMin[1] : 0;
   const prevGroundRef = useRef<{ root: THREE.Object3D; offsetY: number }>({
@@ -103,7 +127,31 @@ export function SceneContent({
     new WeakMap(),
   );
 
+  const modelRadius = Math.max(
+    Math.hypot(stats.dimensions[0], stats.dimensions[1], stats.dimensions[2]) * 0.5,
+    0.25,
+  );
+
   const fpsCounterRef = useRef({ frames: 0, elapsed: 0 });
+
+  const showFocusCursor = useCallback((pt: [number, number, number]) => {
+    setFocusCursorPos(pt);
+    if (cursorTimerRef.current) {
+      clearTimeout(cursorTimerRef.current);
+    }
+    cursorTimerRef.current = setTimeout(() => {
+      setFocusCursorPos(null);
+      cursorTimerRef.current = null;
+    }, 1100);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (cursorTimerRef.current) {
+        clearTimeout(cursorTimerRef.current);
+      }
+    };
+  }, []);
 
   const uvTexture = useMemo(() => createUvCheckerDataTexture(256, 8), []);
   const matcapTexture = useMemo(() => createStudioMatcapDataTexture(128), []);
@@ -407,6 +455,36 @@ export function SceneContent({
   }, [boxHelper]);
 
   useFrame((_state, delta) => {
+    if (animRef.current) {
+      const anim = animRef.current;
+      anim.elapsed = Math.min(anim.duration, anim.elapsed + delta);
+      const t = Math.min(1, anim.elapsed / anim.duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+
+      const pos = new THREE.Vector3().lerpVectors(anim.startPos, anim.endPos, eased);
+      const tgt = new THREE.Vector3().lerpVectors(anim.startTarget, anim.endTarget, eased);
+      const zoom = THREE.MathUtils.lerp(anim.startZoom, anim.endZoom, eased);
+
+      if (perspRef.current) {
+        perspRef.current.position.copy(pos);
+        perspRef.current.near = anim.near;
+        perspRef.current.far = anim.far;
+        perspRef.current.updateProjectionMatrix();
+      }
+      if (orthoRef.current) {
+        orthoRef.current.position.copy(pos);
+        orthoRef.current.zoom = zoom;
+        orthoRef.current.updateProjectionMatrix();
+      }
+      if (controlsRef.current) {
+        controlsRef.current.target.copy(tgt);
+        controlsRef.current.update();
+      }
+      if (t >= 1) {
+        animRef.current = null;
+      }
+    }
+
     if (turntable && pivotRef.current) {
       pivotRef.current.rotation.y += delta * 0.65;
     }
@@ -421,9 +499,74 @@ export function SceneContent({
     }
   });
 
-  const axesSize = Math.max(
-    0.5,
-    Math.max(stats.dimensions[0], stats.dimensions[1], stats.dimensions[2]) * 0.6,
+  // Blender-style floor X (red) and Z (blue) axis lines without vertical center pole
+  const floorAxesGeom = useMemo(() => {
+    const span = Math.max(8, modelRadius * 8);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.Float32BufferAttribute(
+        [-span, 0.001, 0, span, 0.001, 0, 0, 0.001, -span, 0, 0.001, span],
+        3,
+      ),
+    );
+    geom.setAttribute(
+      "color",
+      new THREE.Float32BufferAttribute(
+        [
+          0.72, 0.29, 0.29, 0.72, 0.29, 0.29,
+          0.29, 0.55, 0.72, 0.29, 0.55, 0.72,
+        ],
+        3,
+      ),
+    );
+    return geom;
+  }, [modelRadius]);
+
+  useEffect(() => {
+    return () => {
+      floorAxesGeom.dispose();
+    };
+  }, [floorAxesGeom]);
+
+  const handleModelPointerDown = useCallback(
+    (event: ThreeEvent<PointerEvent>) => {
+      if (event.altKey && (event.button === 2 || event.button === 1)) {
+        event.stopPropagation();
+        event.nativeEvent.preventDefault();
+        const activeCam =
+          projectionMode === "orthographic" ? orthoRef.current : perspRef.current;
+        const currTarget = controlsRef.current?.target ?? new THREE.Vector3(0, 0.8, 0);
+        const currPos = activeCam?.position ?? new THREE.Vector3(2.2, 1.8, 2.8);
+        const framing = computeFocusOnPointFraming(
+          [event.point.x, event.point.y, event.point.z],
+          [currPos.x, currPos.y, currPos.z],
+          [currTarget.x, currTarget.y, currTarget.z],
+          modelRadius,
+        );
+        const tanHalf = Math.tan(THREE.MathUtils.degToRad(45 * 0.5));
+        const h = Math.max(size.height, 200);
+        const nextDist = Math.max(
+          new THREE.Vector3(...framing.position).distanceTo(new THREE.Vector3(...framing.target)),
+          0.04,
+        );
+        animRef.current = {
+          elapsed: 0,
+          duration: 0.22,
+          startPos: currPos.clone(),
+          endPos: new THREE.Vector3(...framing.position),
+          startTarget: currTarget.clone(),
+          endTarget: new THREE.Vector3(...framing.target),
+          startZoom: orthoRef.current?.zoom ?? 1,
+          endZoom: h / (2 * nextDist * tanHalf),
+          near: framing.near,
+          far: framing.far,
+        };
+        showFocusCursor([event.point.x, event.point.y, event.point.z]);
+        onFocusPoint?.([event.point.x, event.point.y, event.point.z]);
+      }
+    },
+    [modelRadius, onFocusPoint, projectionMode, showFocusCursor, size.height],
   );
 
   // Blender-style wireframe overlay sharing existing geometry buffers.
@@ -495,25 +638,38 @@ export function SceneContent({
     };
   }, [issueOverlays]);
 
-  const mouseButtons = useMemo(
-    () =>
-      shiftHeld
-        ? {
-            LEFT: THREE.MOUSE.PAN,
-            MIDDLE: THREE.MOUSE.PAN,
-            RIGHT: THREE.MOUSE.PAN,
-          }
-        : {
-            LEFT: THREE.MOUSE.ROTATE,
-            MIDDLE: THREE.MOUSE.ROTATE,
-            RIGHT: THREE.MOUSE.PAN,
-          },
-    [shiftHeld],
-  );
+  const mouseButtons = useMemo(() => {
+    if (altHeld) {
+      return {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: -1 as unknown as THREE.MOUSE,
+        RIGHT: -1 as unknown as THREE.MOUSE,
+      };
+    }
+    if (shiftHeld) {
+      return {
+        LEFT: THREE.MOUSE.PAN,
+        MIDDLE: THREE.MOUSE.PAN,
+        RIGHT: THREE.MOUSE.PAN,
+      };
+    }
+    if (ctrlHeld) {
+      return {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.PAN,
+      };
+    }
+    return {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.ROTATE,
+      RIGHT: THREE.MOUSE.PAN,
+    };
+  }, [altHeld, ctrlHeld, shiftHeld]);
 
   return (
     <>
-      <color attach="background" args={["#2f3136"]} />
+      <color attach="background" args={["#333333"]} />
       <PerspectiveCamera
         ref={perspRef}
         makeDefault={projectionMode === "perspective"}
@@ -531,13 +687,16 @@ export function SceneContent({
       />
 
       {/* Blender Workbench 3-point neutral studio lighting */}
-      <ambientLight intensity={0.5} />
-      <hemisphereLight args={["#f3f4f6", "#3f3f46", 0.7]} />
-      <directionalLight position={[4, 6, 5]} intensity={1.2} />
-      <directionalLight position={[-4, 3, -4]} intensity={0.45} color="#cbd5e1" />
+      <ambientLight intensity={0.45} />
+      <hemisphereLight args={["#f5f5f5", "#3a3a3a", 0.72]} />
+      <directionalLight position={[5, 7, 6]} intensity={1.25} />
+      <directionalLight position={[-5, 4, -5]} intensity={0.5} color="#cbd5e1" />
+      <directionalLight position={[0, -4, 2]} intensity={0.22} color="#9ca3af" />
 
       <group ref={pivotRef} position={[0, groundOffsetY, 0]}>
-        <primitive object={rootObject} />
+        <group onPointerDown={handleModelPointerDown}>
+          <primitive object={rootObject} />
+        </group>
         {overlayMeshes.map((entry) => (
           <mesh
             key={entry.key}
@@ -606,34 +765,64 @@ export function SceneContent({
         ))}
       </group>
 
+      {focusCursorPos ? (
+        <points renderOrder={20}>
+          <bufferGeometry>
+            <bufferAttribute
+              attach="attributes-position"
+              args={[new Float32Array(focusCursorPos), 3]}
+            />
+          </bufferGeometry>
+          <pointsMaterial
+            color="#ff9933"
+            map={pointSpriteTexture ?? undefined}
+            size={12}
+            sizeAttenuation={false}
+            alphaTest={pointSpriteTexture ? 0.25 : 0}
+            depthTest={false}
+            transparent
+            opacity={0.95}
+          />
+        </points>
+      ) : null}
+
       {showGrid ? (
         <Grid
           args={[14, 14]}
           cellSize={0.25}
           sectionSize={1}
-          cellColor="#3e4149"
-          sectionColor="#505561"
+          cellColor="#3f3f3f"
+          sectionColor="#4f4f4f"
           fadeDistance={28}
           infiniteGrid
         />
       ) : null}
 
-      {showAxes ? <axesHelper args={[axesSize]} /> : null}
+      {showAxes ? (
+        <lineSegments geometry={floorAxesGeom}>
+          <lineBasicMaterial vertexColors transparent opacity={0.85} />
+        </lineSegments>
+      ) : null}
 
       <OrbitControls
         ref={controlsRef}
         makeDefault
         screenSpacePanning
         enableDamping
-        dampingFactor={0.08}
-        rotateSpeed={0.85}
-        panSpeed={0.9}
-        zoomSpeed={1.15}
+        dampingFactor={BLENDER_ORBIT_CONFIG.dampingFactor}
+        rotateSpeed={BLENDER_ORBIT_CONFIG.rotateSpeed}
+        panSpeed={BLENDER_ORBIT_CONFIG.panSpeed}
+        zoomSpeed={BLENDER_ORBIT_CONFIG.zoomSpeed}
+        minDistance={Math.max(modelRadius * 0.04, 0.02)}
+        maxDistance={Math.max(modelRadius * 30, 50)}
         mouseButtons={mouseButtons}
-        onStart={onUserOrbitStart}
+        onStart={() => {
+          animRef.current = null;
+          onUserOrbitStart();
+        }}
       />
 
-      <GizmoHelper alignment="bottom-left" margin={[72, 92]}>
+      <GizmoHelper alignment="bottom-left" margin={[58, 58]}>
         <GizmoViewport
           axisColors={["#e05252", "#5cb85c", "#4a90e2"]}
           labelColor="#ffffff"

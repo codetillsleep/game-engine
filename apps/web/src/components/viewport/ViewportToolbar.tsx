@@ -1,15 +1,16 @@
 "use client";
 
+import Link from "next/link";
 import { type ChangeEvent, useState } from "react";
 import type { ProjectionMode, ShadingMode } from "@/lib/viewport";
 
-const SHADING_MODES: Array<{ id: ShadingMode; label: string }> = [
-  { id: "shaded", label: "Shaded" },
-  { id: "matcap", label: "Matcap" },
-  { id: "wireframe", label: "Wireframe" },
-  { id: "normals", label: "Normals" },
-  { id: "uv-checker", label: "UV Checker" },
-  { id: "vertex-color", label: "Vertex Color" },
+const SHADING_MODES: Array<{ id: ShadingMode; label: string; shortLabel: string }> = [
+  { id: "wireframe", label: "Wireframe", shortLabel: "Wire" },
+  { id: "shaded", label: "Shaded / Solid", shortLabel: "Solid" },
+  { id: "matcap", label: "Matcap", shortLabel: "Matcap" },
+  { id: "normals", label: "Normals", shortLabel: "Normals" },
+  { id: "uv-checker", label: "UV Checker", shortLabel: "UV" },
+  { id: "vertex-color", label: "Vertex Color", shortLabel: "VCol" },
 ];
 
 interface ViewportToolbarProps {
@@ -31,6 +32,7 @@ interface ViewportToolbarProps {
   onToggleBbox: () => void;
   turntable: boolean;
   onToggleTurntable: () => void;
+  onOpenViewPie: () => void;
   onAutoFrame: () => void;
   onResetDemo: () => void;
   onLoadDefectDemo: () => void;
@@ -57,14 +59,13 @@ export function ViewportToolbar({
   onToggleBbox,
   turntable,
   onToggleTurntable,
+  onOpenViewPie,
   onAutoFrame,
   onResetDemo,
   onLoadDefectDemo,
   onRunStressTest,
   onFileSelected,
 }: ViewportToolbarProps) {
-  const [showKeymap, setShowKeymap] = useState(false);
-
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (file) {
@@ -74,200 +75,27 @@ export function ViewportToolbar({
   }
 
   return (
-    <div className="pointer-events-none relative flex flex-col items-center gap-2">
-      {showKeymap ? (
-        <div className="pointer-events-auto mb-1 rounded-xl border border-neutral-700 bg-neutral-900/95 px-3.5 py-2.5 text-[11px] text-neutral-200 shadow-xl backdrop-blur">
-          <div className="mb-1.5 flex items-center justify-between gap-4 border-b border-neutral-800 pb-1">
-            <span className="font-semibold tracking-wide text-neutral-100 uppercase">
-              Blender Viewport Shortcuts
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowKeymap(false)}
-              className="text-neutral-400 hover:text-white"
-            >
-              ✕
-            </button>
-          </div>
-          <div className="grid grid-cols-2 gap-x-5 gap-y-1 font-mono text-[10px]">
-            <span>MMB / LMB Drag</span>
-            <span className="text-neutral-400">Orbit</span>
-            <span>Shift + MMB / LMB</span>
-            <span className="text-neutral-400">Pan</span>
-            <span>Scroll / RMB Drag</span>
-            <span className="text-neutral-400">Zoom / Pan</span>
-            <span>1 / 3 / 7 (+Ctrl)</span>
-            <span className="text-neutral-400">Front / Right / Top (Back/Left/Bot)</span>
-            <span>5</span>
-            <span className="text-neutral-400">Toggle Persp / Ortho</span>
-            <span>Alt + Z</span>
-            <span className="text-neutral-400">Toggle X-Ray</span>
-            <span>Shift + Z</span>
-            <span className="text-neutral-400">Wireframe Overlay</span>
-            <span>Z</span>
-            <span className="text-neutral-400">Cycle Shading Mode</span>
-            <span>F / . / Home</span>
-            <span className="text-neutral-400">Frame Model</span>
-            <span>G</span>
-            <span className="text-neutral-400">Ground Model to Floor (y=0)</span>
-            <span>N</span>
-            <span className="text-neutral-400">Toggle Inspector (N-Panel)</span>
-          </div>
+    <header className="flex h-9 w-full shrink-0 items-center justify-between gap-2 border-b border-[#111111] bg-[#1d1d1d] px-2.5 text-[11px] text-[#dcdcdc]">
+      {/* Left Blender editor header cluster */}
+      <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="flex items-center gap-1 rounded bg-[#282828] px-1.5 py-0.5">
+          <Link href="/projects" className="px-1.5 py-0.5 text-[#bdbdbd] hover:text-white">
+            Projects
+          </Link>
+          <span aria-hidden="true" className="text-[#4a4a4a]">
+            /
+          </span>
+          <span className="px-1 font-semibold text-[#e5e5e5]">3D Viewport</span>
+          <span aria-hidden="true" className="text-[#4a4a4a]">
+            /
+          </span>
+          <Link href="/annotate" className="px-1.5 py-0.5 text-[#bdbdbd] hover:text-white">
+            Annotate
+          </Link>
         </div>
-      ) : null}
 
-      <div
-        role="toolbar"
-        aria-label="Shading modes"
-        className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-xl border border-neutral-700/80 bg-neutral-900/85 p-1.5 backdrop-blur"
-      >
-        {SHADING_MODES.map((mode) => {
-          const active = shadingMode === mode.id;
-          return (
-            <button
-              key={mode.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => onShadingModeChange(mode.id)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                active
-                  ? "bg-sky-500 text-neutral-950"
-                  : "text-neutral-300 hover:bg-neutral-800"
-              }`}
-            >
-              {mode.label}
-            </button>
-          );
-        })}
-
-        <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-neutral-700" />
-
-        <button
-          type="button"
-          aria-pressed={wireframeOverlay}
-          onClick={onToggleWireframeOverlay}
-          title="Toggle Wireframe Overlay (Shift+Z)"
-          className={`rounded-lg px-2 py-1 text-xs font-medium transition ${
-            wireframeOverlay
-              ? "bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/60"
-              : "text-neutral-300 hover:bg-neutral-800"
-          }`}
-        >
-          Wire (Shift+Z)
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={xrayMode}
-          onClick={onToggleXrayMode}
-          title="Toggle Blender X-Ray (Alt+Z)"
-          className={`rounded-lg px-2 py-1 text-xs font-medium transition ${
-            xrayMode
-              ? "bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/60"
-              : "text-neutral-300 hover:bg-neutral-800"
-          }`}
-        >
-          X-Ray (Alt+Z)
-        </button>
-      </div>
-
-      <div
-        role="toolbar"
-        aria-label="Viewport helpers and camera controls"
-        className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-neutral-700/80 bg-neutral-900/85 px-2.5 py-1.5 backdrop-blur"
-      >
-        <button
-          type="button"
-          onClick={onAutoFrame}
-          title="Frame model (F / . / Home)"
-          className="rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
-        >
-          Frame (F)
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={projectionMode === "orthographic"}
-          onClick={onToggleProjection}
-          title="Toggle Perspective / Orthographic (5)"
-          className={`rounded-md border px-2 py-1 text-xs ${
-            projectionMode === "orthographic"
-              ? "border-sky-400 bg-sky-500/20 text-sky-200"
-              : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
-          }`}
-        >
-          {projectionMode === "orthographic" ? "Ortho (5)" : "Persp (5)"}
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={turntable}
-          onClick={onToggleTurntable}
-          className={`rounded-md border px-2 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-            turntable
-              ? "border-sky-500 bg-sky-500/20 text-sky-200"
-              : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
-          }`}
-        >
-          Turntable
-        </button>
-
-        <span aria-hidden="true" className="h-4 w-px bg-neutral-800" />
-
-        <button
-          type="button"
-          aria-pressed={groundToFloor}
-          onClick={onToggleGroundToFloor}
-          title="Rest lowest vertex cleanly on floor y=0 (G)"
-          className={`rounded-md border px-2 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-            groundToFloor
-              ? "border-emerald-500/60 bg-emerald-950/50 text-emerald-200"
-              : "border-neutral-800 text-neutral-400 hover:bg-neutral-900"
-          }`}
-        >
-          Ground (G)
-        </button>
-        <button
-          type="button"
-          aria-pressed={showGrid}
-          onClick={onToggleGrid}
-          className={`rounded-md border px-2 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-            showGrid
-              ? "border-neutral-500 bg-neutral-800 text-neutral-100"
-              : "border-neutral-800 text-neutral-400 hover:bg-neutral-900"
-          }`}
-        >
-          Floor
-        </button>
-        <button
-          type="button"
-          aria-pressed={showAxes}
-          onClick={onToggleAxes}
-          className={`rounded-md border px-2 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-            showAxes
-              ? "border-neutral-500 bg-neutral-800 text-neutral-100"
-              : "border-neutral-800 text-neutral-400 hover:bg-neutral-900"
-          }`}
-        >
-          Axes
-        </button>
-        <button
-          type="button"
-          aria-pressed={showBbox}
-          onClick={onToggleBbox}
-          className={`rounded-md border px-2 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-            showBbox
-              ? "border-amber-500/60 bg-amber-950/60 text-amber-200"
-              : "border-neutral-800 text-neutral-400 hover:bg-neutral-900"
-          }`}
-        >
-          BBox
-        </button>
-
-        <span aria-hidden="true" className="h-4 w-px bg-neutral-800" />
-
-        <label className="cursor-pointer rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800">
-          Open GLB/GLTF
+        <label className="cursor-pointer rounded bg-[#282828] px-2 py-1 text-[#dcdcdc] hover:bg-[#383838]">
+          Open GLB
           <input
             type="file"
             accept=".glb,.gltf"
@@ -279,41 +107,256 @@ export function ViewportToolbar({
         <button
           type="button"
           onClick={onResetDemo}
-          className="rounded-md border border-neutral-700 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="rounded bg-[#282828] px-2 py-1 text-[#cfcfcf] hover:bg-[#383838]"
         >
-          Demo Humanoid
+          Demo
         </button>
 
         <button
           type="button"
           onClick={onLoadDefectDemo}
-          className="rounded-md border border-rose-700/70 bg-rose-950/40 px-2 py-1 text-xs text-rose-200 hover:bg-rose-900/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="rounded bg-[#282828] px-2 py-1 text-rose-300 hover:bg-[#383838]"
         >
-          Defect Demo
+          Defect
         </button>
 
         <button
           type="button"
           onClick={onRunStressTest}
-          className="rounded-md border border-amber-700/70 bg-amber-950/40 px-2 py-1 text-xs text-amber-200 hover:bg-amber-900/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="rounded bg-[#282828] px-2 py-1 text-amber-300 hover:bg-[#383838]"
         >
-          1M Benchmark
+          1M Bench
         </button>
 
         <button
           type="button"
+          onClick={onOpenViewPie}
+          title="Open Blender View Pie Menu (Backtick `)"
+          className="rounded bg-[#282828] px-2 py-1 font-mono text-[10px] text-[#dcdcdc] hover:bg-[#4772b3] hover:text-white"
+        >
+          View (`)
+        </button>
+
+        <button
+          type="button"
+          onClick={onAutoFrame}
+          title="Frame Selected / All (F / . / Home)"
+          className="rounded bg-[#282828] px-2 py-1 text-[#cfcfcf] hover:bg-[#383838]"
+        >
+          Frame (F)
+        </button>
+      </div>
+
+      {/* Right Blender overlays + shading spheres */}
+      <div className="flex items-center gap-1.5">
+        <div className="hidden items-center gap-0.5 rounded bg-[#282828] p-0.5 xl:flex">
+          <button
+            type="button"
+            aria-pressed={groundToFloor}
+            onClick={onToggleGroundToFloor}
+            title="Rest lowest vertex on floor y=0 (G)"
+            className={`rounded px-1.5 py-0.5 text-[10px] ${
+              groundToFloor
+                ? "bg-[#4772b3] text-white"
+                : "text-[#9e9e9e] hover:bg-[#383838] hover:text-[#e5e5e5]"
+            }`}
+          >
+            Ground
+          </button>
+          <button
+            type="button"
+            aria-pressed={showGrid}
+            onClick={onToggleGrid}
+            className={`rounded px-1.5 py-0.5 text-[10px] ${
+              showGrid
+                ? "bg-[#3d3d3d] text-[#f0f0f0]"
+                : "text-[#9e9e9e] hover:bg-[#383838]"
+            }`}
+          >
+            Floor
+          </button>
+          <button
+            type="button"
+            aria-pressed={showAxes}
+            onClick={onToggleAxes}
+            className={`rounded px-1.5 py-0.5 text-[10px] ${
+              showAxes
+                ? "bg-[#3d3d3d] text-[#f0f0f0]"
+                : "text-[#9e9e9e] hover:bg-[#383838]"
+            }`}
+          >
+            Axes
+          </button>
+          <button
+            type="button"
+            aria-pressed={showBbox}
+            onClick={onToggleBbox}
+            className={`rounded px-1.5 py-0.5 text-[10px] ${
+              showBbox
+                ? "bg-[#3d3d3d] text-amber-300"
+                : "text-[#9e9e9e] hover:bg-[#383838]"
+            }`}
+          >
+            BBox
+          </button>
+          <button
+            type="button"
+            aria-pressed={turntable}
+            onClick={onToggleTurntable}
+            className={`rounded px-1.5 py-0.5 text-[10px] ${
+              turntable
+                ? "bg-[#4772b3] text-white"
+                : "text-[#9e9e9e] hover:bg-[#383838]"
+            }`}
+          >
+            Spin
+          </button>
+        </div>
+
+        <button
+          type="button"
+          aria-pressed={wireframeOverlay}
+          onClick={onToggleWireframeOverlay}
+          title="Toggle Wireframe Overlay (Shift+Z)"
+          className={`rounded px-2 py-1 text-[10px] font-medium ${
+            wireframeOverlay
+              ? "bg-[#4772b3] text-white"
+              : "bg-[#282828] text-[#cfcfcf] hover:bg-[#383838]"
+          }`}
+        >
+          Wire
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={xrayMode}
+          onClick={onToggleXrayMode}
+          title="Toggle X-Ray (Alt+Z)"
+          className={`rounded px-2 py-1 text-[10px] font-medium ${
+            xrayMode
+              ? "bg-[#4772b3] text-white"
+              : "bg-[#282828] text-[#cfcfcf] hover:bg-[#383838]"
+          }`}
+        >
+          X-Ray
+        </button>
+
+        <div
+          role="toolbar"
+          aria-label="Shading modes"
+          className="flex items-center gap-0.5 rounded bg-[#282828] p-0.5"
+        >
+          {SHADING_MODES.map((mode) => {
+            const active = shadingMode === mode.id;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                aria-pressed={active}
+                title={`${mode.label} (Z to cycle)`}
+                onClick={() => onShadingModeChange(mode.id)}
+                className={`rounded px-2 py-0.5 text-[10px] font-medium transition ${
+                  active
+                    ? "bg-[#4772b3] text-white"
+                    : "text-[#bdbdbd] hover:bg-[#383838] hover:text-white"
+                }`}
+              >
+                {mode.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          aria-pressed={projectionMode === "orthographic"}
+          onClick={onToggleProjection}
+          title="Toggle Perspective / Orthographic (5)"
+          className={`rounded px-2 py-1 font-mono text-[10px] ${
+            projectionMode === "orthographic"
+              ? "bg-[#4772b3] text-white"
+              : "bg-[#282828] text-[#cfcfcf] hover:bg-[#383838]"
+          }`}
+        >
+          {projectionMode === "orthographic" ? "Ortho" : "Persp"}
+        </button>
+      </div>
+    </header>
+  );
+}
+
+interface ViewportStatusBarProps {
+  fps: number | null;
+}
+
+export function ViewportStatusBar({ fps }: ViewportStatusBarProps) {
+  const [showKeymap, setShowKeymap] = useState(false);
+
+  return (
+    <footer className="relative flex h-6 w-full shrink-0 items-center justify-between border-t border-[#111111] bg-[#1d1d1d] px-3 text-[10px] text-[#9a9a9a]">
+      {showKeymap ? (
+        <div className="fixed right-3 bottom-8 z-40 w-80 rounded-lg border border-[#3a3a3a] bg-[#222222]/98 p-3 text-[11px] text-[#dcdcdc] shadow-2xl">
+          <div className="mb-2 flex items-center justify-between border-b border-[#343434] pb-1.5">
+            <span className="font-semibold tracking-wide text-[#e5e5e5] uppercase">
+              Blender Viewport Shortcuts
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowKeymap(false)}
+              className="text-[#9e9e9e] hover:text-white"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="grid grid-cols-[120px_1fr] gap-x-3 gap-y-1 font-mono text-[10px]">
+            <span>MMB / LMB Drag</span>
+            <span className="text-[#9e9e9e]">Orbit</span>
+            <span>Shift + MMB</span>
+            <span className="text-[#9e9e9e]">Pan</span>
+            <span>Wheel / Ctrl+MMB</span>
+            <span className="text-[#9e9e9e]">Smooth Zoom / Dolly</span>
+            <span>Alt + RMB</span>
+            <span className="text-[#ff9933]">Focus Edge / Surface</span>
+            <span>` (Backtick)</span>
+            <span className="text-[#9e9e9e]">View Pie (`+F / R / L / T / B / O)</span>
+            <span>1 / 3 / 7 (+Ctrl)</span>
+            <span className="text-[#9e9e9e]">Front / Right / Top</span>
+            <span>5</span>
+            <span className="text-[#9e9e9e]">Perspective / Orthographic</span>
+            <span>Alt + Z / Shift + Z</span>
+            <span className="text-[#9e9e9e]">X-Ray / Wire Overlay</span>
+            <span>Z / G / F / N</span>
+            <span className="text-[#9e9e9e]">Shading / Ground / Frame / Panel</span>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="flex items-center gap-3 overflow-hidden whitespace-nowrap font-mono text-[10px]">
+        <span>MMB: Orbit</span>
+        <span>Shift+MMB: Pan</span>
+        <span>Ctrl+MMB / Wheel: Zoom</span>
+        <span className="text-[#ff9933]">Alt+RMB: Focus Edge</span>
+        <span className="text-[#7fa7e0]">`: View Pie (`+F/R/L/T/B/O)</span>
+        <span>N: Inspector</span>
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        <span className="font-mono text-[10px] text-[#b8b8b8]">
+          {fps !== null ? `${fps} FPS` : "-- FPS"}
+        </span>
+        <button
+          type="button"
           aria-expanded={showKeymap}
           onClick={() => setShowKeymap((v) => !v)}
-          title="Show Blender keyboard & mouse shortcuts"
-          className={`rounded-md border px-2 py-1 text-xs font-semibold ${
+          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
             showKeymap
-              ? "border-sky-400 bg-sky-500/20 text-sky-200"
-              : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
+              ? "bg-[#4772b3] text-white"
+              : "bg-[#282828] text-[#dcdcdc] hover:bg-[#383838]"
           }`}
         >
           ? Keys
         </button>
       </div>
-    </div>
+    </footer>
   );
 }
