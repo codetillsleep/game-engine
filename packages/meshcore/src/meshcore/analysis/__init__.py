@@ -4,7 +4,9 @@ from meshcore.analysis.curvature import (
     CurvatureDistribution,
     CurvatureMetrics,
     ScalarHistogram,
+    VertexCurvatureFields,
     analyze_curvature,
+    compute_vertex_curvatures,
 )
 from meshcore.analysis.geometry import GeometryMetrics, analyze_geometry
 from meshcore.analysis.report import (
@@ -45,10 +47,12 @@ __all__ = [
     "Severity",
     "TopologyAdjacency",
     "TopologyMetrics",
+    "VertexCurvatureFields",
     "analyze_curvature",
     "analyze_geometry",
     "analyze_mesh",
     "analyze_topology",
     "build_topology_adjacency",
+    "compute_vertex_curvatures",
     "validate_mesh_analysis",
 ]

@@ -208,8 +208,8 @@ Goal: understand meshes; build data + benchmark infra for rigging. Est: 12-20 wk
 - [x] P2-12 Splits BY SOURCE ASSET/ARTIST (never random mesh); frozen golden test set; automated leakage check
 - [x] P2-13 DVC dataset versioning; /docs/licenses.md ledger
 ### M4 Representations
-- [ ] P2-14 meshcore builders for point cloud, graph, voxel; deterministic w/ seed; inverse transform stored
-- [ ] P2-15 NPZ + JSON/YAML metadata persistence; parity test: offline vs online features identical within 1e-6
+- [x] P2-14 meshcore builders for point cloud, graph, voxel; deterministic w/ seed; inverse transform stored
+- [x] P2-15 NPZ + JSON/YAML metadata persistence; parity test: offline vs online features identical within 1e-6
 ### M5 Baseline models
 - [ ] P2-16 Classifier (PointNet++ or DGCNN): humanoid / stylized humanoid / quadruped / creature / prop / vehicle / environment / unknown; temperature-scaled confidence; report ECE
 - [ ] P2-17 Pose (T/A/other), up-axis, facing

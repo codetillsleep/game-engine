@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ml.dataset.features import extract_features_offline
 from ml.dataset.golden import generate_golden_meshes, verify_frozen_golden_set
 from ml.dataset.ingest import ingest_dataset, load_candidates_jsonl
 from ml.dataset.licenses import approved_components_from_ledger, verify_item_license
@@ -86,6 +87,24 @@ def _cmd_seed_golden(args: argparse.Namespace) -> int:
     return 0 if verified else 1
 
 
+def _cmd_build_features(args: argparse.Namespace) -> int:
+    saved = extract_features_offline(
+        Path(args.canonical_npz),
+        Path(args.canonical_json),
+        Path(args.output_dir),
+        metadata_format=args.metadata_format,
+        seed=args.seed,
+        num_points=args.num_points,
+        knn_k=args.knn_k,
+        voxel_resolution=args.voxel_resolution,
+        voxel_mode=args.voxel_mode,
+        voxel_truncation=args.voxel_truncation,
+    )
+    summary = {k: {"npz": str(v[0]), "meta": str(v[1])} for k, v in saved.items()}
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI 3D Platform offline dataset CLI.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -123,6 +142,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_gd = sub.add_parser("seed-golden", help="Generate and freeze CC0 golden mesh set.")
     p_gd.add_argument("--output-dir", default="tests/golden_meshes")
     p_gd.set_defaults(func=_cmd_seed_golden)
+
+    p_bf = sub.add_parser(
+        "build-features",
+        help="Extract point cloud, mesh graph, and voxel features via meshcore.",
+    )
+    p_bf.add_argument("--canonical-npz", required=True)
+    p_bf.add_argument("--canonical-json", required=True)
+    p_bf.add_argument("--output-dir", required=True)
+    p_bf.add_argument("--metadata-format", choices=["json", "yaml"], default="yaml")
+    p_bf.add_argument("--seed", type=int, default=0)
+    p_bf.add_argument("--num-points", type=int, choices=[2048, 4096, 8192, 16384], default=2048)
+    p_bf.add_argument("--knn-k", type=int, default=8)
+    p_bf.add_argument("--voxel-resolution", type=int, default=64)
+    p_bf.add_argument("--voxel-mode", choices=["occupancy", "sdf"], default="occupancy")
+    p_bf.add_argument("--voxel-truncation", type=int, default=3)
+    p_bf.set_defaults(func=_cmd_build_features)
 
     return parser
 

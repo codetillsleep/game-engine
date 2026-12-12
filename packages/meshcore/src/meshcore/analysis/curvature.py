@@ -12,6 +12,21 @@ from meshcore.canonical import CanonicalMesh
 
 
 @dataclass(frozen=True)
+class VertexCurvatureFields:
+    """Per-vertex float64 curvature fields and geometric validity masks."""
+
+    mean_curvature: NDArray[np.float64]
+    gaussian_curvature: NDArray[np.float64]
+    unit_vertex_normals: NDArray[np.float64]
+    mixed_area: NDArray[np.float64]
+    angle_deficit: NDArray[np.float64]
+    wn_lens: NDArray[np.float64]
+    referenced: NDArray[np.bool_]
+    is_boundary: NDArray[np.bool_]
+    interior_mask: NDArray[np.bool_]
+
+
+@dataclass(frozen=True)
 class ScalarHistogram:
     """Histogram of scalar values over interior vertices."""
 
@@ -163,16 +178,30 @@ def _corner_angles_and_cotangents(
     return np.asarray(angles, dtype=np.float64), np.asarray(cots, dtype=np.float64)
 
 
-def analyze_curvature(
+def compute_vertex_curvatures(
     mesh: CanonicalMesh,
     *,
     boundary_vertices: frozenset[int] | None = None,
-    histogram_bins: int = 16,
-) -> CurvatureMetrics:
-    """Compute float64 mean curvature, Gaussian curvature, and normal quality checks (P2-04)."""
+) -> VertexCurvatureFields:
+    """Compute float64 discrete mean & Gaussian curvature arrays per vertex (P2-04, P2-14)."""
     verts64 = mesh.vertices.astype(np.float64)
     faces = mesh.faces
     n_verts = int(verts64.shape[0])
+
+    if faces.shape[0] == 0 or n_verts == 0:
+        empty_f64 = np.zeros((n_verts,), dtype=np.float64)
+        empty_b = np.zeros((n_verts,), dtype=bool)
+        return VertexCurvatureFields(
+            mean_curvature=empty_f64,
+            gaussian_curvature=empty_f64.copy(),
+            unit_vertex_normals=np.zeros((n_verts, 3), dtype=np.float64),
+            mixed_area=empty_f64.copy(),
+            angle_deficit=empty_f64.copy(),
+            wn_lens=empty_f64.copy(),
+            referenced=empty_b,
+            is_boundary=empty_b.copy(),
+            interior_mask=empty_b.copy(),
+        )
 
     v0 = verts64[faces[:, 0]]
     v1 = verts64[faces[:, 1]]
@@ -273,13 +302,44 @@ def analyze_curvature(
     interior_mask = referenced & (~is_boundary) & (mixed_area > 1e-18) & (wn_lens > 1e-18)
     safe_area = np.maximum(mixed_area, 1e-18)
     # K(v_i) = (1 / (2 * A_mixed)) * laplace_num; H = 0.5 * K . n = 0.25 * laplace_num . n / A_mixed
-    mean_curv_all = 0.25 * np.sum(laplace_num * unit_vertex_normals, axis=1) / safe_area
-    angle_deficit_all = (2.0 * np.pi) - angle_sum
-    gauss_curv_all = angle_deficit_all / safe_area
+    mean_curv_all = np.asarray(
+        0.25 * np.sum(laplace_num * unit_vertex_normals, axis=1) / safe_area,
+        dtype=np.float64,
+    )
+    angle_deficit_all = np.asarray((2.0 * np.pi) - angle_sum, dtype=np.float64)
+    gauss_curv_all = np.asarray(angle_deficit_all / safe_area, dtype=np.float64)
 
-    mean_interior = np.asarray(mean_curv_all[interior_mask], dtype=np.float64)
-    gauss_interior = np.asarray(gauss_curv_all[interior_mask], dtype=np.float64)
-    gauss_bonnet = float(np.sum(angle_deficit_all[referenced & (~is_boundary)]))
+    return VertexCurvatureFields(
+        mean_curvature=mean_curv_all,
+        gaussian_curvature=gauss_curv_all,
+        unit_vertex_normals=np.asarray(unit_vertex_normals, dtype=np.float64),
+        mixed_area=mixed_area,
+        angle_deficit=angle_deficit_all,
+        wn_lens=wn_lens,
+        referenced=referenced,
+        is_boundary=is_boundary,
+        interior_mask=interior_mask,
+    )
+
+
+def analyze_curvature(
+    mesh: CanonicalMesh,
+    *,
+    boundary_vertices: frozenset[int] | None = None,
+    histogram_bins: int = 16,
+) -> CurvatureMetrics:
+    """Compute float64 mean curvature, Gaussian curvature, and normal quality checks (P2-04)."""
+    fields = compute_vertex_curvatures(mesh, boundary_vertices=boundary_vertices)
+
+    mean_interior = np.asarray(
+        fields.mean_curvature[fields.interior_mask],
+        dtype=np.float64,
+    )
+    gauss_interior = np.asarray(
+        fields.gaussian_curvature[fields.interior_mask],
+        dtype=np.float64,
+    )
+    gauss_bonnet = float(np.sum(fields.angle_deficit[fields.referenced & (~fields.is_boundary)]))
 
     # Validate stored canonical normals against float64 norms and angle-weighted normals.
     stored_vn = mesh.vertex_normals.astype(np.float64)
@@ -289,17 +349,21 @@ def analyze_curvature(
     non_unit_vn = int(np.sum(np.abs(vn_lens - 1.0) > 1e-3))
     non_unit_fn = int(np.sum(np.abs(fn_lens - 1.0) > 1e-3))
 
-    valid_ref = referenced & (wn_lens > 1e-18) & (vn_lens > 1e-12)
+    valid_ref = fields.referenced & (fields.wn_lens > 1e-18) & (vn_lens > 1e-12)
     if np.any(valid_ref):
         stored_vn_unit = stored_vn[valid_ref] / vn_lens[valid_ref, None]
-        dots = np.clip(np.sum(stored_vn_unit * unit_vertex_normals[valid_ref], axis=1), -1.0, 1.0)
+        dots = np.clip(
+            np.sum(stored_vn_unit * fields.unit_vertex_normals[valid_ref], axis=1),
+            -1.0,
+            1.0,
+        )
         mean_dev_deg = float(np.mean(np.degrees(np.arccos(dots))))
     else:
         mean_dev_deg = 0.0
 
     return CurvatureMetrics(
-        interior_vertex_count=int(np.sum(interior_mask)),
-        boundary_vertex_count=int(np.sum(referenced & is_boundary)),
+        interior_vertex_count=int(np.sum(fields.interior_mask)),
+        boundary_vertex_count=int(np.sum(fields.referenced & fields.is_boundary)),
         mean_curvature=_summarize_distribution(mean_interior, bins=histogram_bins),
         gaussian_curvature=_summarize_distribution(gauss_interior, bins=histogram_bins),
         gauss_bonnet_integral=gauss_bonnet,

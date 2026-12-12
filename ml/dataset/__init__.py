@@ -1,5 +1,6 @@
 """License-gated dataset ingestion, golden set, leakage-free splits, and CLI (P2-10, P2-12)."""
 
+from ml.dataset.features import extract_features_offline
 from ml.dataset.golden import generate_golden_meshes, verify_frozen_golden_set
 from ml.dataset.ingest import (
     CandidateItem,
@@ -32,6 +33,7 @@ __all__ = [
     "SplitName",
     "build_leakage_free_splits",
     "check_split_leakage",
+    "extract_features_offline",
     "generate_golden_meshes",
     "ingest_dataset",
     "load_license_ledger",
