@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyClientSideRepair,
   computeAutoFrameCamera,
+  computeAxisPresetCamera,
   createDefaultDemoHumanoidGroup,
   createDefectiveDemoMesh,
   createStressTestMesh,
@@ -29,6 +30,21 @@ describe("viewport camera framing and LOD strategy", () => {
     // Degenerate zero-size bbox remains safe
     const zeroFraming = computeAutoFrameCamera([0, 0, 0], [0, 0, 0]);
     expect(zeroFraming.position[2]).toBeGreaterThan(0);
+
+    // Blender axis presets place camera along canonical axis looking at bbox center
+    const front = computeAxisPresetCamera("front", [-1, 0, -1], [1, 2, 1]);
+    expect(front.target).toEqual([0, 1, 0]);
+    expect(front.position[0]).toBeCloseTo(0, 5);
+    expect(front.position[1]).toBeCloseTo(1, 5);
+    expect(front.position[2]).toBeGreaterThan(1);
+
+    const right = computeAxisPresetCamera("right", [-1, 0, -1], [1, 2, 1]);
+    expect(right.position[0]).toBeGreaterThan(1);
+    expect(right.position[1]).toBeCloseTo(1, 5);
+
+    const top = computeAxisPresetCamera("top", [-1, 0, -1], [1, 2, 1]);
+    expect(top.position[1]).toBeGreaterThan(2);
+    expect(Number.isFinite(top.position[2])).toBe(true);
   });
 
   it("selects full, preview, and decimated LOD tiers around 1M triangles", () => {

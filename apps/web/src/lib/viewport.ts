@@ -8,6 +8,9 @@ export type ShadingMode =
   | "uv-checker"
   | "vertex-color";
 
+export type CameraPreset = "front" | "back" | "right" | "left" | "top" | "bottom";
+export type ProjectionMode = "perspective" | "orthographic";
+
 export type LodTier = "full" | "preview" | "decimated";
 
 export type RepairOpName =
@@ -124,6 +127,48 @@ export function computeAutoFrameCamera(
       cy + dir.y * distance,
       cz + dir.z * distance,
     ],
+    target: [cx, cy, cz],
+    near: Math.max(distance * 0.002, 0.01),
+    far: Math.max(distance * 50, 200),
+  };
+}
+
+export function computeAxisPresetCamera(
+  preset: CameraPreset,
+  bboxMin: [number, number, number],
+  bboxMax: [number, number, number],
+  fovDeg = 45,
+): CameraFraming {
+  const cx = (bboxMin[0] + bboxMax[0]) * 0.5;
+  const cy = (bboxMin[1] + bboxMax[1]) * 0.5;
+  const cz = (bboxMin[2] + bboxMax[2]) * 0.5;
+
+  const dx = Math.max(bboxMax[0] - bboxMin[0], 0);
+  const dy = Math.max(bboxMax[1] - bboxMin[1], 0);
+  const dz = Math.max(bboxMax[2] - bboxMin[2], 0);
+  const radius = Math.max(Math.hypot(dx, dy, dz) * 0.5, 0.25);
+
+  const halfFovRad = ((fovDeg * Math.PI) / 180) * 0.5;
+  const distance = (radius / Math.sin(halfFovRad)) * 1.45;
+
+  const dir = new THREE.Vector3(0, 0, 1);
+  if (preset === "front") {
+    dir.set(0, 0, 1);
+  } else if (preset === "back") {
+    dir.set(0, 0, -1);
+  } else if (preset === "right") {
+    dir.set(1, 0, 0);
+  } else if (preset === "left") {
+    dir.set(-1, 0, 0);
+  } else if (preset === "top") {
+    // Tiny +Z tilt prevents OrbitControls polar gimbal lock at exact poles.
+    dir.set(0, 1, 0.0001).normalize();
+  } else {
+    dir.set(0, -1, 0.0001).normalize();
+  }
+
+  return {
+    position: [cx + dir.x * distance, cy + dir.y * distance, cz + dir.z * distance],
     target: [cx, cy, cz],
     near: Math.max(distance * 0.002, 0.01),
     far: Math.max(distance * 50, 200),

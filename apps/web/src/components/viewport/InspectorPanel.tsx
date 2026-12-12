@@ -56,9 +56,10 @@ export function InspectorPanel({
       <button
         type="button"
         onClick={onToggleCollapsed}
-        className="rounded-lg border border-neutral-700 bg-neutral-950/85 px-3 py-1.5 text-xs font-medium text-neutral-200 backdrop-blur hover:bg-neutral-800"
+        title="Show Inspector N-Panel (N)"
+        className="rounded-lg border border-neutral-700 bg-neutral-900/85 px-3 py-1.5 text-xs font-medium text-neutral-200 backdrop-blur hover:bg-neutral-800"
       >
-        Show Inspector
+        N-Panel (N)
       </button>
     );
   }
@@ -66,12 +67,12 @@ export function InspectorPanel({
   return (
     <aside
       aria-label="Mesh inspector"
-      className="flex max-h-[calc(100vh-5rem)] w-80 flex-col gap-4 overflow-y-auto rounded-xl border border-neutral-800 bg-neutral-950/90 p-4 text-xs text-neutral-200 backdrop-blur"
+      className="flex max-h-[calc(100vh-5rem)] w-80 flex-col gap-4 overflow-y-auto rounded-xl border border-neutral-700/80 bg-neutral-900/90 p-4 text-xs text-neutral-200 backdrop-blur"
     >
       <div className="flex items-center justify-between gap-2 border-b border-neutral-800 pb-2.5">
         <div className="min-w-0">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-            Inspector
+            Inspector (N)
           </p>
           <h2 className="truncate text-sm font-semibold text-neutral-100">{assetTitle}</h2>
         </div>
@@ -79,9 +80,10 @@ export function InspectorPanel({
           type="button"
           onClick={onToggleCollapsed}
           aria-label="Collapse inspector"
+          title="Collapse N-Panel (N)"
           className="rounded border border-neutral-700 px-2 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
         >
-          Hide
+          Hide (N)
         </button>
       </div>
 

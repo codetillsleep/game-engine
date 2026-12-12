@@ -1,16 +1,27 @@
 "use client";
 
-import { Grid, OrbitControls } from "@react-three/drei";
+import {
+  GizmoHelper,
+  GizmoViewport,
+  Grid,
+  OrbitControls,
+  OrthographicCamera,
+  PerspectiveCamera,
+} from "@react-three/drei";
 import { useFrame, useThree } from "@react-three/fiber";
 import { type ComponentRef, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import {
+  type CameraFraming,
+  type CameraPreset,
   computeAutoFrameCamera,
+  computeAxisPresetCamera,
   createCircularPointTexture,
   createStudioMatcapDataTexture,
   createUvCheckerDataTexture,
   ISSUE_COLORS,
   type MeshStats,
+  type ProjectionMode,
   type ShadingMode,
 } from "@/lib/viewport";
 
@@ -20,38 +31,67 @@ export interface FocusTarget {
   nonce: number;
 }
 
+export interface CameraPresetRequest {
+  preset: CameraPreset;
+  nonce: number;
+}
+
 interface SceneContentProps {
   rootObject: THREE.Object3D;
   stats: MeshStats;
   shadingMode: ShadingMode;
+  projectionMode: ProjectionMode;
   showGrid: boolean;
   showAxes: boolean;
   showBbox: boolean;
   turntable: boolean;
+  wireframeOverlay: boolean;
+  xrayMode: boolean;
+  shiftHeld: boolean;
   frameTrigger: number;
+  cameraPresetRequest: CameraPresetRequest | null;
   highlightedIssueCodes: Set<string>;
-  xrayDefects: boolean;
   focusTarget: FocusTarget | null;
   onFpsSample: (fps: number) => void;
+  onUserOrbitStart: () => void;
+}
+
+function cloneMaterialWithXray(mat: THREE.Material, xray: boolean): THREE.Material {
+  if (!xray) {
+    return mat;
+  }
+  const cloned = mat.clone();
+  cloned.transparent = true;
+  cloned.opacity = 0.42;
+  cloned.depthWrite = false;
+  return cloned;
 }
 
 export function SceneContent({
   rootObject,
   stats,
   shadingMode,
+  projectionMode,
   showGrid,
   showAxes,
   showBbox,
   turntable,
+  wireframeOverlay,
+  xrayMode,
+  shiftHeld,
   frameTrigger,
+  cameraPresetRequest,
   highlightedIssueCodes,
-  xrayDefects,
   focusTarget,
   onFpsSample,
+  onUserOrbitStart,
 }: SceneContentProps) {
-  const { camera } = useThree();
+  const { size } = useThree();
+  const perspRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const orthoRef = useRef<THREE.OrthographicCamera | null>(null);
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const pivotRef = useRef<THREE.Group>(null);
+  const prevProjectionRef = useRef<ProjectionMode>(projectionMode);
   const originalMaterialsRef = useRef<WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]>>(
     new WeakMap(),
   );
@@ -70,7 +110,7 @@ export function SceneContent({
     };
   }, [matcapTexture, pointSpriteTexture, uvTexture]);
 
-  // Cache original materials once per loaded object and apply shading mode cleanly.
+  // Apply shading mode and Blender X-Ray opacity without mutating original mesh materials.
   useEffect(() => {
     const tempMaterials: THREE.Material[] = [];
 
@@ -87,33 +127,61 @@ export function SceneContent({
       }
 
       if (shadingMode === "shaded") {
-        obj.material = original;
+        if (!xrayMode) {
+          obj.material = original;
+          return;
+        }
+        if (Array.isArray(original)) {
+          const clones = original.map((m) => cloneMaterialWithXray(m, true));
+          tempMaterials.push(...clones);
+          obj.material = clones;
+        } else {
+          const cloned = cloneMaterialWithXray(original, true);
+          tempMaterials.push(cloned);
+          obj.material = cloned;
+        }
         return;
       }
 
       let replacement: THREE.Material;
       if (shadingMode === "wireframe") {
         replacement = new THREE.MeshBasicMaterial({
-          color: 0x38bdf8,
+          color: 0xd4d8e2,
           wireframe: true,
+          transparent: xrayMode,
+          opacity: xrayMode ? 0.55 : 1.0,
+          depthWrite: !xrayMode,
         });
       } else if (shadingMode === "normals") {
-        replacement = new THREE.MeshNormalMaterial();
+        replacement = new THREE.MeshNormalMaterial({
+          transparent: xrayMode,
+          opacity: xrayMode ? 0.45 : 1.0,
+          depthWrite: !xrayMode,
+        });
       } else if (shadingMode === "matcap") {
         replacement = new THREE.MeshMatcapMaterial({
           matcap: matcapTexture,
+          transparent: xrayMode,
+          opacity: xrayMode ? 0.45 : 1.0,
+          depthWrite: !xrayMode,
         });
       } else if (shadingMode === "uv-checker") {
         replacement = new THREE.MeshStandardMaterial({
           map: uvTexture,
           roughness: 0.7,
           metalness: 0.05,
+          transparent: xrayMode,
+          opacity: xrayMode ? 0.45 : 1.0,
+          depthWrite: !xrayMode,
         });
       } else {
         const hasColors = Boolean(obj.geometry.getAttribute("color"));
         replacement = new THREE.MeshBasicMaterial({
           vertexColors: hasColors,
-          color: hasColors ? 0xffffff : 0x52525b,
+          color: hasColors ? 0xffffff : 0x71717a,
+          transparent: xrayMode,
+          opacity: xrayMode ? 0.45 : 1.0,
+          depthWrite: !xrayMode,
         });
       }
 
@@ -126,7 +194,7 @@ export function SceneContent({
         mat.dispose();
       }
     };
-  }, [matcapTexture, rootObject, shadingMode, uvTexture]);
+  }, [matcapTexture, rootObject, shadingMode, uvTexture, xrayMode]);
 
   // Reset turntable rotation when object changes or turntable turns off
   useEffect(() => {
@@ -135,45 +203,144 @@ export function SceneContent({
     }
   }, [rootObject, turntable]);
 
+  // Helper to apply a CameraFraming symmetrically to whichever camera mode is active.
+  const applyFraming = (framing: CameraFraming) => {
+    const targetVec = new THREE.Vector3(
+      framing.target[0],
+      framing.target[1],
+      framing.target[2],
+    );
+    const posVec = new THREE.Vector3(
+      framing.position[0],
+      framing.position[1],
+      framing.position[2],
+    );
+    const dist = Math.max(posVec.distanceTo(targetVec), 0.1);
+
+    if (perspRef.current) {
+      perspRef.current.position.copy(posVec);
+      perspRef.current.near = framing.near;
+      perspRef.current.far = framing.far;
+      perspRef.current.updateProjectionMatrix();
+    }
+    if (orthoRef.current) {
+      orthoRef.current.position.copy(posVec);
+      orthoRef.current.near = -Math.max(dist * 25, 50);
+      orthoRef.current.far = Math.max(dist * 60, 200);
+      orthoRef.current.zoom =
+        Math.max(size.height, 200) / (2 * dist * Math.tan(THREE.MathUtils.degToRad(45 * 0.5)));
+      orthoRef.current.updateProjectionMatrix();
+    }
+    if (controlsRef.current) {
+      const activeCam =
+        projectionMode === "orthographic" ? orthoRef.current : perspRef.current;
+      if (activeCam) {
+        controlsRef.current.object = activeCam;
+      }
+      controlsRef.current.target.copy(targetVec);
+      controlsRef.current.update();
+    }
+  };
+
+  // Preserve visual framing seamlessly when toggling Perspective <-> Orthographic (`5`)
+  useEffect(() => {
+    if (prevProjectionRef.current === projectionMode) {
+      return;
+    }
+    const prevMode = prevProjectionRef.current;
+    prevProjectionRef.current = projectionMode;
+
+    const target = controlsRef.current?.target.clone() ?? new THREE.Vector3(0, 0.8, 0);
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(45 * 0.5));
+    const h = Math.max(size.height, 200);
+
+    if (prevMode === "perspective" && projectionMode === "orthographic") {
+      const persp = perspRef.current;
+      const ortho = orthoRef.current;
+      if (persp && ortho) {
+        const dist = Math.max(persp.position.distanceTo(target), 0.05);
+        ortho.position.copy(persp.position);
+        ortho.up.copy(persp.up);
+        ortho.zoom = h / (2 * dist * tanHalf);
+        ortho.near = -Math.max(dist * 25, 50);
+        ortho.far = Math.max(dist * 60, 200);
+        ortho.updateProjectionMatrix();
+        if (controlsRef.current) {
+          controlsRef.current.object = ortho;
+          controlsRef.current.target.copy(target);
+          controlsRef.current.update();
+        }
+      }
+    } else if (prevMode === "orthographic" && projectionMode === "perspective") {
+      const persp = perspRef.current;
+      const ortho = orthoRef.current;
+      if (persp && ortho) {
+        const dir = ortho.position.clone().sub(target);
+        if (dir.lengthSq() < 1e-8) dir.set(0, 0, 1);
+        dir.normalize();
+        const dist = Math.max(h / (2 * Math.max(ortho.zoom, 1e-3) * tanHalf), 0.05);
+        persp.position.copy(target).addScaledVector(dir, dist);
+        persp.up.set(0, 1, 0);
+        persp.near = Math.max(dist * 0.002, 0.01);
+        persp.far = Math.max(dist * 60, 200);
+        persp.updateProjectionMatrix();
+        if (controlsRef.current) {
+          controlsRef.current.object = persp;
+          controlsRef.current.target.copy(target);
+          controlsRef.current.update();
+        }
+      }
+    }
+  }, [projectionMode, size.height]);
+
   // Auto-frame camera whenever frameTrigger increments or new model loads
   useEffect(() => {
     const framing = computeAutoFrameCamera(stats.bboxMin, stats.bboxMax);
-    camera.position.set(framing.position[0], framing.position[1], framing.position[2]);
-    camera.near = framing.near;
-    camera.far = framing.far;
-    camera.updateProjectionMatrix();
-    if (controlsRef.current) {
-      controlsRef.current.target.set(framing.target[0], framing.target[1], framing.target[2]);
-      controlsRef.current.update();
-    }
-  }, [camera, frameTrigger, stats.bboxMax, stats.bboxMin]);
+    applyFraming(framing);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frameTrigger, stats.bboxMax, stats.bboxMin]);
+
+  // Snap to Blender axis views (Front/Right/Top/etc.)
+  useEffect(() => {
+    if (!cameraPresetRequest) return;
+    const framing = computeAxisPresetCamera(
+      cameraPresetRequest.preset,
+      stats.bboxMin,
+      stats.bboxMax,
+    );
+    applyFraming(framing);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraPresetRequest, stats.bboxMax, stats.bboxMin]);
 
   // Focus camera tightly onto a selected defect region while preserving viewing angle
   useEffect(() => {
     if (!focusTarget) return;
     const [cx, cy, cz] = focusTarget.center;
     const target = new THREE.Vector3(cx, cy, cz);
-    const viewDir = camera.position.clone().sub(controlsRef.current?.target ?? target);
+    const activeCam =
+      projectionMode === "orthographic" ? orthoRef.current : perspRef.current;
+    const currentPos = activeCam?.position.clone() ?? new THREE.Vector3(0.4, 1.0, 1.5);
+    const viewDir = currentPos.sub(controlsRef.current?.target ?? target);
     if (viewDir.lengthSq() < 1e-6) {
       viewDir.set(0.35, 0.2, 0.91);
     }
     viewDir.normalize();
     const dist = Math.min(Math.max(focusTarget.radius * 3.0, 0.16), 3.0);
-    camera.position.copy(target).addScaledVector(viewDir, dist);
-    camera.near = Math.max(dist * 0.005, 0.002);
-    camera.far = Math.max(dist * 80, 100);
-    camera.updateProjectionMatrix();
-    if (controlsRef.current) {
-      controlsRef.current.target.copy(target);
-      controlsRef.current.update();
-    }
-  }, [camera, focusTarget]);
+    const pos = target.clone().addScaledVector(viewDir, dist);
+    applyFraming({
+      position: [pos.x, pos.y, pos.z],
+      target: [target.x, target.y, target.z],
+      near: Math.max(dist * 0.005, 0.002),
+      far: Math.max(dist * 80, 100),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTarget]);
 
   const boxHelper = useMemo(() => {
     const minVec = new THREE.Vector3(stats.bboxMin[0], stats.bboxMin[1], stats.bboxMin[2]);
     const maxVec = new THREE.Vector3(stats.bboxMax[0], stats.bboxMax[1], stats.bboxMax[2]);
     const box = new THREE.Box3(minVec, maxVec);
-    return new THREE.Box3Helper(box, new THREE.Color(0x38bdf8));
+    return new THREE.Box3Helper(box, new THREE.Color(0xf59e0b));
   }, [stats.bboxMax, stats.bboxMin]);
 
   useEffect(() => {
@@ -207,6 +374,27 @@ export function SceneContent({
     Math.max(stats.dimensions[0], stats.dimensions[1], stats.dimensions[2]) * 0.6,
   );
 
+  // Blender-style wireframe overlay sharing existing geometry buffers.
+  const overlayMeshes = useMemo(() => {
+    if (!wireframeOverlay || shadingMode === "wireframe" || stats.triangleCount > 250_000) {
+      return [];
+    }
+    rootObject.updateMatrixWorld(true);
+    const items: Array<{ key: string; geom: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    let idx = 0;
+    rootObject.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.BufferGeometry) {
+        items.push({
+          key: `wf-${idx}`,
+          geom: obj.geometry,
+          matrix: obj.matrixWorld.clone(),
+        });
+        idx += 1;
+      }
+    });
+    return items;
+  }, [rootObject, shadingMode, stats.triangleCount, wireframeOverlay]);
+
   const issueOverlays = useMemo(() => {
     const buildGeom = (arr: number[] | undefined): THREE.BufferGeometry | null => {
       if (!arr || arr.length === 0) return null;
@@ -220,7 +408,6 @@ export function SceneContent({
       .map((issue) => {
         const edgeGeom = buildGeom(issue.highlightEdges);
         const triGeom = buildGeom(issue.highlightTriangles);
-        // Only draw point pins for vertex-localized defects; edge/shell defects already have crisp lines/faces.
         const showPointPins =
           issue.code === "DUPLICATE_VERTICES" ||
           issue.code === "DEGENERATE_FACES" ||
@@ -256,16 +443,69 @@ export function SceneContent({
     };
   }, [issueOverlays]);
 
+  const mouseButtons = useMemo(
+    () =>
+      shiftHeld
+        ? {
+            LEFT: THREE.MOUSE.PAN,
+            MIDDLE: THREE.MOUSE.PAN,
+            RIGHT: THREE.MOUSE.PAN,
+          }
+        : {
+            LEFT: THREE.MOUSE.ROTATE,
+            MIDDLE: THREE.MOUSE.ROTATE,
+            RIGHT: THREE.MOUSE.PAN,
+          },
+    [shiftHeld],
+  );
+
   return (
     <>
-      <color attach="background" args={["#0b0d12"]} />
-      <ambientLight intensity={0.45} />
-      <hemisphereLight args={["#dbeafe", "#1e293b", 0.65]} />
-      <directionalLight position={[4, 6, 5]} intensity={1.35} />
-      <directionalLight position={[-4, 3, -3]} intensity={0.5} color="#93c5fd" />
+      <color attach="background" args={["#2f3136"]} />
+      <PerspectiveCamera
+        ref={perspRef}
+        makeDefault={projectionMode === "perspective"}
+        fov={45}
+        near={0.01}
+        far={200}
+        position={[2.2, 1.8, 2.8]}
+      />
+      <OrthographicCamera
+        ref={orthoRef}
+        makeDefault={projectionMode === "orthographic"}
+        near={-100}
+        far={200}
+        position={[2.2, 1.8, 2.8]}
+      />
+
+      {/* Blender Workbench 3-point neutral studio lighting */}
+      <ambientLight intensity={0.5} />
+      <hemisphereLight args={["#f3f4f6", "#3f3f46", 0.7]} />
+      <directionalLight position={[4, 6, 5]} intensity={1.2} />
+      <directionalLight position={[-4, 3, -4]} intensity={0.45} color="#cbd5e1" />
 
       <group ref={pivotRef}>
         <primitive object={rootObject} />
+        {overlayMeshes.map((entry) => (
+          <mesh
+            key={entry.key}
+            geometry={entry.geom}
+            matrixAutoUpdate={false}
+            matrix={entry.matrix}
+            renderOrder={2}
+          >
+            <meshBasicMaterial
+              color="#111318"
+              wireframe
+              transparent
+              opacity={0.26}
+              depthWrite={false}
+              polygonOffset
+              polygonOffsetFactor={-1}
+              polygonOffsetUnits={-1}
+            />
+          </mesh>
+        ))}
         {showBbox ? <primitive object={boxHelper} /> : null}
         {issueOverlays.map((layer) => (
           <group key={layer.code}>
@@ -279,7 +519,7 @@ export function SceneContent({
                   polygonOffset
                   polygonOffsetFactor={-2}
                   polygonOffsetUnits={-2}
-                  depthTest={!xrayDefects}
+                  depthTest={!xrayMode}
                   depthWrite={false}
                 />
               </mesh>
@@ -290,7 +530,7 @@ export function SceneContent({
                   color={layer.color}
                   transparent
                   opacity={0.95}
-                  depthTest={!xrayDefects}
+                  depthTest={!xrayMode}
                   depthWrite={false}
                 />
               </lineSegments>
@@ -303,7 +543,7 @@ export function SceneContent({
                   size={layer.pointSizePx}
                   sizeAttenuation={false}
                   alphaTest={pointSpriteTexture ? 0.25 : 0}
-                  depthTest={!xrayDefects}
+                  depthTest={!xrayMode}
                   depthWrite={false}
                   transparent
                   opacity={0.95}
@@ -316,19 +556,37 @@ export function SceneContent({
 
       {showGrid ? (
         <Grid
-          args={[12, 12]}
+          args={[14, 14]}
           cellSize={0.25}
           sectionSize={1}
-          cellColor="#1f2937"
-          sectionColor="#374151"
-          fadeDistance={24}
+          cellColor="#3e4149"
+          sectionColor="#505561"
+          fadeDistance={28}
           infiniteGrid
         />
       ) : null}
 
       {showAxes ? <axesHelper args={[axesSize]} /> : null}
 
-      <OrbitControls ref={controlsRef} makeDefault enableDamping dampingFactor={0.08} />
+      <OrbitControls
+        ref={controlsRef}
+        makeDefault
+        screenSpacePanning
+        enableDamping
+        dampingFactor={0.08}
+        rotateSpeed={0.85}
+        panSpeed={0.9}
+        zoomSpeed={1.15}
+        mouseButtons={mouseButtons}
+        onStart={onUserOrbitStart}
+      />
+
+      <GizmoHelper alignment="bottom-left" margin={[72, 92]}>
+        <GizmoViewport
+          axisColors={["#e05252", "#5cb85c", "#4a90e2"]}
+          labelColor="#ffffff"
+        />
+      </GizmoHelper>
     </>
   );
 }
