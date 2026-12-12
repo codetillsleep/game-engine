@@ -203,10 +203,10 @@ Goal: understand meshes; build data + benchmark infra for rigging. Est: 12-20 wk
 - [x] P2-08 Repair UI: highlight issues in viewport, Auto-fix, per-issue toggles
 - [x] P2-09 Remesh/decimate to triangle budget for model inputs (Hausdorff <1% bbox diag, prov)
 ### M3 Data program
-- [ ] P2-10 Ingestion CLI: license tag, dedupe, quality filter; no license record => excluded
-- [ ] P2-11 Annotation web tool (landmarks, joints, weights, QA) + guidelines
-- [ ] P2-12 Splits BY SOURCE ASSET/ARTIST (never random mesh); frozen golden test set; automated leakage check
-- [ ] P2-13 DVC dataset versioning; /docs/licenses.md ledger
+- [x] P2-10 Ingestion CLI: license tag, dedupe, quality filter; no license record => excluded
+- [x] P2-11 Annotation web tool (landmarks, joints, weights, QA) + guidelines
+- [x] P2-12 Splits BY SOURCE ASSET/ARTIST (never random mesh); frozen golden test set; automated leakage check
+- [x] P2-13 DVC dataset versioning; /docs/licenses.md ledger
 ### M4 Representations
 - [ ] P2-14 meshcore builders for point cloud, graph, voxel; deterministic w/ seed; inverse transform stored
 - [ ] P2-15 NPZ + JSON/YAML metadata persistence; parity test: offline vs online features identical within 1e-6

@@ -1,0 +1,90 @@
+import * as THREE from "three";
+import { describe, expect, it } from "vitest";
+import {
+  CANONICAL_HUMANOID_LANDMARKS,
+  createInitialAnnotationDocument,
+  mirrorLandmarkPosition,
+  mirrorLeftToRight,
+  normalizeSkinWeights,
+  paintMeshWeights,
+  parseAnnotationDocument,
+  runAnnotationQaChecks,
+  serializeAnnotationDocument,
+} from "../src/lib/annotations";
+
+describe("PRD 5.3/5.4 annotation data helpers and QA checks", () => {
+  it("defines all canonical Section 5.3 humanoid landmarks with L/R mirror pairs", () => {
+    const ids = CANONICAL_HUMANOID_LANDMARKS.map((s) => s.id);
+    expect(ids.length).toBe(22);
+    expect(ids).toEqual([
+      "head_top",
+      "chin",
+      "neck_base",
+      "chest",
+      "mid_spine",
+      "pelvis",
+      "shoulder_L",
+      "shoulder_R",
+      "elbow_L",
+      "elbow_R",
+      "wrist_L",
+      "wrist_R",
+      "hand_tip_L",
+      "hand_tip_R",
+      "hip_L",
+      "hip_R",
+      "knee_L",
+      "knee_R",
+      "ankle_L",
+      "ankle_R",
+      "toe_L",
+      "toe_R",
+    ]);
+
+    expect(mirrorLandmarkPosition([0.46, 1.38, 0.05])).toEqual([-0.46, 1.38, 0.05]);
+  });
+
+  it("mirrors left landmarks to right and passes symmetry QA checks", () => {
+    const doc = createInitialAnnotationDocument("Hero", true);
+    doc.landmarks.shoulder_L = {
+      id: "shoulder_L",
+      xyz: [0.24, 1.42, -0.01],
+      confidence: 1,
+      method: "manual",
+    };
+    doc.landmarks = mirrorLeftToRight(doc.landmarks);
+    expect(doc.landmarks.shoulder_R?.xyz).toEqual([-0.24, 1.42, -0.01]);
+    expect(doc.landmarks.shoulder_R?.method).toBe("mirrored");
+
+    const qa = runAnnotationQaChecks(doc);
+    expect(qa.passed).toBe(true);
+    expect(qa.landmarkCoverage).toBe("22/22");
+    expect(qa.jointCycleDetected).toBe(false);
+  });
+
+  it("enforces max 4 influences, >= 0.01 prune, and sum=1.0 on skin weights", () => {
+    const normalized = normalizeSkinWeights([
+      { boneId: "pelvis", weight: 0.5 },
+      { boneId: "mid_spine", weight: 0.3 },
+      { boneId: "hip_L", weight: 0.15 },
+      { boneId: "hip_R", weight: 0.04 },
+      { boneId: "chest", weight: 0.005 }, // pruned < 0.01
+      { boneId: "neck_base", weight: 0.02 }, // 5th exceeds top-4
+    ]);
+    expect(normalized.length).toBe(4);
+    const total = normalized.reduce((acc, item) => acc + item.weight, 0);
+    expect(Math.abs(total - 1)).toBeLessThan(1e-4);
+    expect(normalized.every((item) => item.weight >= 0.01)).toBe(true);
+
+    // Brush painting against a box geometry writes normalized weights cleanly
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5));
+    const painted = paintMeshWeights(box, new THREE.Vector3(0.25, 0.25, 0.25), 0.3, "pelvis", 0.8, {});
+    expect(Object.keys(painted).length).toBeGreaterThan(0);
+
+    const doc = createInitialAnnotationDocument("Painted", true);
+    doc.weights = painted;
+    const roundtrip = parseAnnotationDocument(serializeAnnotationDocument(doc));
+    expect(roundtrip.assetName).toBe("Painted");
+    expect(runAnnotationQaChecks(roundtrip).passed).toBe(true);
+  });
+});

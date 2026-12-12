@@ -1,0 +1,8 @@
+[core]
+    remote = local_cache
+['remote "local_cache"']
+    url = ../.dvc-remote
+# Optional self-hosted MinIO S3-compatible remote:
+# ['remote "minio"']
+#     url = s3://ai3d-assets/dvc
+#     endpointurl = http://localhost:9000

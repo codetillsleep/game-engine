@@ -333,6 +333,13 @@ export function ViewportWorkspace() {
             ← Projects
           </Link>
           <span aria-hidden="true" className="h-4 w-px bg-neutral-800" />
+          <Link
+            href="/annotate"
+            className="text-xs font-medium text-neutral-300 hover:text-white"
+          >
+            Annotate
+          </Link>
+          <span aria-hidden="true" className="h-4 w-px bg-neutral-800" />
           <span className="text-xs font-semibold text-neutral-100">3D Viewport</span>
           {showBbox ? (
             <span className="rounded bg-sky-950/80 px-2 py-0.5 font-mono text-[11px] text-sky-200">

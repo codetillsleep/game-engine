@@ -1,0 +1,15 @@
+# Dataset ingestion and split configuration (P2-10, P2-12, P2-13)
+ingest:
+  min_faces: 12
+  max_faces: 500000
+  min_readiness_score: 40
+  min_bbox_diag: 0.05
+  max_bbox_diag: 20.0
+  licenses_md: docs/licenses.md
+
+split:
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  seed: 42
+  golden_manifest: tests/golden_meshes/manifest.jsonl

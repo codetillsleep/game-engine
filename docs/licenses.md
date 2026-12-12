@@ -25,6 +25,9 @@ Per `AI_3D_PLATFORM.prd` Section 0 and Section 14, every dependency, dataset, an
 | Pillow | Image / WebP Thumbnail Encoding | MIT-CMU | Yes | Standard MIT-CMU attribution | P1-17 (2026-12-12) |
 | MinIO (`pgsty/minio`, `pgsty/mc`) | Local S3 Dev Container | AGPLv3 | Yes (local dev only) | Local Docker Compose S3-compatible dev emulator only; never linked into app code; production uses managed S3/R2 | P1-01 (2026-12-12) |
 | fast-simplification | Quadric Error Mesh Decimation | MIT | Yes | Standard MIT attribution; wrapped in `meshcore.repair.decimate` | P2-09 (2026-12-12) |
+| DVC | Offline Dataset Versioning CLI | Apache-2.0 | Yes | Offline ML CLI tooling only; never imported by `/apps` or `/workers` | P2-13 (2026-12-12) |
+| Synthetic Golden Mesh Set (`tests/golden_meshes`) | Procedural Golden Test Fixtures | CC0-1.0 | Yes | Generated deterministically in-repo via `ml.dataset.golden` | P2-12 (2026-12-12) |
+| Synthetic Conformance Corpus (`tests/conformance_corpus`) | Procedural Conformance Fixtures | CC0-1.0 | Yes | Generated deterministically in-repo via `tests/conformance_corpus/generate_corpus.py` | P1-18 (2026-12-12) |
 
 ## Requires Legal Review Before Adoption (PRD Section 14)
 

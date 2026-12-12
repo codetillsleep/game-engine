@@ -1,0 +1,8 @@
+# Patterns ignored by DVC directory traversal
+.venv/
+apps/web/node_modules/
+apps/web/.next/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

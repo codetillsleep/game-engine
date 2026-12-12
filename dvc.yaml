@@ -1,0 +1,53 @@
+stages:
+  ingest:
+    cmd: >-
+      python -m ml.dataset.cli ingest
+      --candidates ml/data/candidates.jsonl
+      --output-dir ml/data/ingested
+      --licenses-md docs/licenses.md
+      --min-faces 12
+      --max-faces 500000
+      --min-readiness-score 40
+    deps:
+      - ml/dataset/ingest.py
+      - ml/dataset/licenses.py
+      - docs/licenses.md
+      - ml/data/candidates.jsonl
+    params:
+      - ml/configs/dataset.yaml:
+          - ingest
+    outs:
+      - ml/data/ingested/manifest.jsonl
+      - ml/data/ingested/excluded.jsonl
+      - ml/data/ingested/ingest_summary.json
+
+  split:
+    cmd: >-
+      python -m ml.dataset.cli split
+      --manifest ml/data/ingested/manifest.jsonl
+      --golden-manifest tests/golden_meshes/manifest.jsonl
+      --output ml/data/splits.json
+      --train-ratio 0.70
+      --val-ratio 0.15
+      --test-ratio 0.15
+      --seed 42
+    deps:
+      - ml/dataset/splits.py
+      - ml/data/ingested/manifest.jsonl
+      - tests/golden_meshes/manifest.jsonl
+      - tests/golden_meshes/manifest.sha256
+    params:
+      - ml/configs/dataset.yaml:
+          - split
+    outs:
+      - ml/data/splits.json
+
+  check_leakage:
+    cmd: >-
+      python -m ml.dataset.cli check-leakage --splits ml/data/splits.json &&
+      python -m ml.dataset.cli verify-licenses --manifest ml/data/ingested/manifest.jsonl --licenses-md docs/licenses.md
+    deps:
+      - ml/data/splits.json
+      - ml/data/ingested/manifest.jsonl
+      - ml/dataset/splits.py
+      - ml/dataset/licenses.py

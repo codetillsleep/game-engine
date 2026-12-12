@@ -15,6 +15,7 @@ src = [
   "workers/cpu/src",
   "workers/gpu/src",
   "workers/blender/src",
+  "ml",
 ]
 
 [tool.ruff.lint]
@@ -49,6 +50,7 @@ module = [
   "trimesh.*",
   "pygltflib",
   "fast_simplification",
+  "yaml",
 ]
 ignore_missing_imports = true
 
@@ -62,8 +64,10 @@ testpaths = [
   "workers/cpu/tests",
   "workers/gpu/tests",
   "workers/blender/tests",
+  "ml/tests",
 ]
 pythonpath = [
+  ".",
   "apps/api/src",
   "packages/meshcore/src",
   "packages/rigcore/src",
@@ -71,4 +75,5 @@ pythonpath = [
   "workers/cpu/src",
   "workers/gpu/src",
   "workers/blender/src",
+  "ml",
 ]

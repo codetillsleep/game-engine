@@ -1,0 +1,313 @@
+import * as THREE from "three";
+
+export type AnnotationMode = "landmarks" | "joints" | "weights" | "qa";
+export type AnnotationMethod = "manual" | "mirrored" | "predicted";
+export type QaVerdict = "pending" | "approved" | "needs_revision" | "rejected";
+
+export interface LandmarkSpec {
+  id: string;
+  label: string;
+  side: "center" | "left" | "right";
+  mirrorId: string | null;
+  defaultXyz: [number, number, number];
+}
+
+// Exact PRD Section 5.3 humanoid landmark identifiers.
+export const CANONICAL_HUMANOID_LANDMARKS: LandmarkSpec[] = [
+  { id: "head_top", label: "Head Top", side: "center", mirrorId: null, defaultXyz: [0, 1.76, 0.01] },
+  { id: "chin", label: "Chin", side: "center", mirrorId: null, defaultXyz: [0, 1.50, 0.11] },
+  { id: "neck_base", label: "Neck Base", side: "center", mirrorId: null, defaultXyz: [0, 1.45, 0.01] },
+  { id: "chest", label: "Chest", side: "center", mirrorId: null, defaultXyz: [0, 1.32, 0.04] },
+  { id: "mid_spine", label: "Mid Spine", side: "center", mirrorId: null, defaultXyz: [0, 1.10, 0.0] },
+  { id: "pelvis", label: "Pelvis", side: "center", mirrorId: null, defaultXyz: [0, 0.92, 0.0] },
+  { id: "shoulder_L", label: "Shoulder L", side: "left", mirrorId: "shoulder_R", defaultXyz: [0.20, 1.40, 0.0] },
+  { id: "shoulder_R", label: "Shoulder R", side: "right", mirrorId: "shoulder_L", defaultXyz: [-0.20, 1.40, 0.0] },
+  { id: "elbow_L", label: "Elbow L", side: "left", mirrorId: "elbow_R", defaultXyz: [0.46, 1.38, 0.0] },
+  { id: "elbow_R", label: "Elbow R", side: "right", mirrorId: "elbow_L", defaultXyz: [-0.46, 1.38, 0.0] },
+  { id: "wrist_L", label: "Wrist L", side: "left", mirrorId: "wrist_R", defaultXyz: [0.70, 1.35, 0.0] },
+  { id: "wrist_R", label: "Wrist R", side: "right", mirrorId: "wrist_L", defaultXyz: [-0.70, 1.35, 0.0] },
+  { id: "hand_tip_L", label: "Hand Tip L", side: "left", mirrorId: "hand_tip_R", defaultXyz: [0.78, 1.34, 0.0] },
+  { id: "hand_tip_R", label: "Hand Tip R", side: "right", mirrorId: "hand_tip_L", defaultXyz: [-0.78, 1.34, 0.0] },
+  { id: "hip_L", label: "Hip L", side: "left", mirrorId: "hip_R", defaultXyz: [0.11, 0.86, 0.0] },
+  { id: "hip_R", label: "Hip R", side: "right", mirrorId: "hip_L", defaultXyz: [-0.11, 0.86, 0.0] },
+  { id: "knee_L", label: "Knee L", side: "left", mirrorId: "knee_R", defaultXyz: [0.11, 0.46, 0.02] },
+  { id: "knee_R", label: "Knee R", side: "right", mirrorId: "knee_L", defaultXyz: [-0.11, 0.46, 0.02] },
+  { id: "ankle_L", label: "Ankle L", side: "left", mirrorId: "ankle_R", defaultXyz: [0.11, 0.06, 0.0] },
+  { id: "ankle_R", label: "Ankle R", side: "right", mirrorId: "ankle_L", defaultXyz: [-0.11, 0.06, 0.0] },
+  { id: "toe_L", label: "Toe L", side: "left", mirrorId: "toe_R", defaultXyz: [0.11, 0.01, 0.12] },
+  { id: "toe_R", label: "Toe R", side: "right", mirrorId: "toe_L", defaultXyz: [-0.11, 0.01, 0.12] },
+];
+
+export const CANONICAL_JOINT_PARENTS: Array<{ id: string; parent: string | null }> = [
+  { id: "pelvis", parent: null },
+  { id: "mid_spine", parent: "pelvis" },
+  { id: "chest", parent: "mid_spine" },
+  { id: "neck_base", parent: "chest" },
+  { id: "chin", parent: "neck_base" },
+  { id: "head_top", parent: "chin" },
+  { id: "shoulder_L", parent: "chest" },
+  { id: "elbow_L", parent: "shoulder_L" },
+  { id: "wrist_L", parent: "elbow_L" },
+  { id: "hand_tip_L", parent: "wrist_L" },
+  { id: "shoulder_R", parent: "chest" },
+  { id: "elbow_R", parent: "shoulder_R" },
+  { id: "wrist_R", parent: "elbow_R" },
+  { id: "hand_tip_R", parent: "wrist_R" },
+  { id: "hip_L", parent: "pelvis" },
+  { id: "knee_L", parent: "hip_L" },
+  { id: "ankle_L", parent: "knee_L" },
+  { id: "toe_L", parent: "ankle_L" },
+  { id: "hip_R", parent: "pelvis" },
+  { id: "knee_R", parent: "hip_R" },
+  { id: "ankle_R", parent: "knee_R" },
+  { id: "toe_R", parent: "ankle_R" },
+];
+
+export interface LandmarkAnnotation {
+  id: string;
+  xyz: [number, number, number];
+  confidence: number;
+  method: AnnotationMethod;
+}
+
+export interface JointAnnotation {
+  id: string;
+  parent: string | null;
+  head: [number, number, number];
+  rollDeg: number;
+}
+
+export interface SkinWeightEntry {
+  boneId: string;
+  weight: number;
+}
+
+export interface QaReviewRecord {
+  verdict: QaVerdict;
+  reviewer: string;
+  notes: string;
+}
+
+export interface AnnotationDocument {
+  schema_version: string;
+  assetName: string;
+  landmarks: Record<string, LandmarkAnnotation>;
+  joints: Record<string, JointAnnotation>;
+  weights: Record<number, SkinWeightEntry[]>;
+  qa: QaReviewRecord;
+}
+
+export interface QaCheckResult {
+  passed: boolean;
+  landmarkCoverage: string;
+  maxSymmetryErrorM: number;
+  jointCycleDetected: boolean;
+  unnormalizedWeightVertices: number;
+  issues: string[];
+}
+
+export function createInitialAnnotationDocument(
+  assetName = "Canonical Demo Humanoid",
+  seedTemplate = false,
+): AnnotationDocument {
+  const landmarks: Record<string, LandmarkAnnotation> = {};
+  const joints: Record<string, JointAnnotation> = {};
+
+  if (seedTemplate) {
+    for (const spec of CANONICAL_HUMANOID_LANDMARKS) {
+      landmarks[spec.id] = {
+        id: spec.id,
+        xyz: [...spec.defaultXyz],
+        confidence: 0.9,
+        method: "predicted",
+      };
+    }
+    for (const link of CANONICAL_JOINT_PARENTS) {
+      const lm = landmarks[link.id];
+      if (lm) {
+        joints[link.id] = {
+          id: link.id,
+          parent: link.parent,
+          head: [...lm.xyz],
+          rollDeg: 0,
+        };
+      }
+    }
+  }
+
+  return {
+    schema_version: "1.0.0",
+    assetName,
+    landmarks,
+    joints,
+    weights: {},
+    qa: { verdict: "pending", reviewer: "", notes: "" },
+  };
+}
+
+export function mirrorLandmarkPosition(xyz: [number, number, number]): [number, number, number] {
+  return [-xyz[0], xyz[1], xyz[2]];
+}
+
+export function mirrorLeftToRight(
+  landmarks: Record<string, LandmarkAnnotation>,
+): Record<string, LandmarkAnnotation> {
+  const next: Record<string, LandmarkAnnotation> = { ...landmarks };
+  for (const spec of CANONICAL_HUMANOID_LANDMARKS) {
+    if (spec.side !== "left" || !spec.mirrorId) continue;
+    const src = next[spec.id];
+    if (!src) continue;
+    next[spec.mirrorId] = {
+      id: spec.mirrorId,
+      xyz: mirrorLandmarkPosition(src.xyz),
+      confidence: src.confidence,
+      method: "mirrored",
+    };
+  }
+  return next;
+}
+
+export function normalizeSkinWeights(
+  entries: SkinWeightEntry[],
+  maxInfluences = 4,
+  pruneBelow = 0.01,
+): SkinWeightEntry[] {
+  const merged = new Map<string, number>();
+  for (const item of entries) {
+    if (item.weight <= 0 || !Number.isFinite(item.weight)) continue;
+    merged.set(item.boneId, (merged.get(item.boneId) ?? 0) + item.weight);
+  }
+
+  const kept = Array.from(merged.entries())
+    .map(([boneId, weight]) => ({ boneId, weight }))
+    .filter((item) => item.weight >= pruneBelow)
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, maxInfluences);
+
+  if (kept.length === 0) return [];
+  const total = kept.reduce((sum, item) => sum + item.weight, 0);
+  if (total <= 1e-8) return [];
+  return kept.map((item) => ({
+    boneId: item.boneId,
+    weight: Number((item.weight / total).toFixed(6)),
+  }));
+}
+
+export function paintMeshWeights(
+  root: THREE.Object3D,
+  hitPoint: THREE.Vector3,
+  radius: number,
+  boneId: string,
+  strength: number,
+  existing: Record<number, SkinWeightEntry[]>,
+): Record<number, SkinWeightEntry[]> {
+  root.updateMatrixWorld(true);
+  const next: Record<number, SkinWeightEntry[]> = { ...existing };
+  const worldPos = new THREE.Vector3();
+  const rSq = Math.max(radius * radius, 1e-6);
+  let globalOffset = 0;
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !(obj.geometry instanceof THREE.BufferGeometry)) return;
+    const pos = obj.geometry.getAttribute("position");
+    if (!pos) return;
+    for (let i = 0; i < pos.count; i += 1) {
+      worldPos.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(obj.matrixWorld);
+      const dSq = worldPos.distanceToSquared(hitPoint);
+      if (dSq <= rSq) {
+        const falloff = 1 - Math.sqrt(dSq) / radius;
+        const delta = Math.max(0.02, strength * falloff);
+        const vid = globalOffset + i;
+        const curr = next[vid] ?? [];
+        const updated = [...curr, { boneId, weight: delta }];
+        next[vid] = normalizeSkinWeights(updated, 4, 0.01);
+      }
+    }
+    globalOffset += pos.count;
+  });
+
+  return next;
+}
+
+export function runAnnotationQaChecks(doc: AnnotationDocument): QaCheckResult {
+  const issues: string[] = [];
+  const placedCount = CANONICAL_HUMANOID_LANDMARKS.filter((s) => Boolean(doc.landmarks[s.id])).length;
+  const totalCount = CANONICAL_HUMANOID_LANDMARKS.length;
+  if (placedCount < totalCount) {
+    issues.push(`Placed ${placedCount}/${totalCount} canonical landmarks.`);
+  }
+
+  let maxSymmetryErrorM = 0;
+  for (const spec of CANONICAL_HUMANOID_LANDMARKS) {
+    if (spec.side !== "left" || !spec.mirrorId) continue;
+    const left = doc.landmarks[spec.id];
+    const right = doc.landmarks[spec.mirrorId];
+    if (!left || !right) continue;
+    const errX = Math.abs(left.xyz[0] + right.xyz[0]);
+    const errY = Math.abs(left.xyz[1] - right.xyz[1]);
+    const errZ = Math.abs(left.xyz[2] - right.xyz[2]);
+    maxSymmetryErrorM = Math.max(maxSymmetryErrorM, errX, errY, errZ);
+  }
+  if (maxSymmetryErrorM > 0.05) {
+    issues.push(`Bilateral symmetry error ${maxSymmetryErrorM.toFixed(3)} m exceeds 0.050 m.`);
+  }
+
+  // Joint cycle check
+  let jointCycleDetected = false;
+  for (const jid of Object.keys(doc.joints)) {
+    const seen = new Set<string>();
+    let curr: string | null = jid;
+    while (curr !== null) {
+      if (seen.has(curr)) {
+        jointCycleDetected = true;
+        break;
+      }
+      seen.add(curr);
+      curr = doc.joints[curr]?.parent ?? null;
+    }
+    if (jointCycleDetected) break;
+  }
+  if (jointCycleDetected) {
+    issues.push("Cycle detected in joint hierarchy.");
+  }
+
+  let unnormalized = 0;
+  for (const entries of Object.values(doc.weights)) {
+    if (entries.length === 0) continue;
+    const sum = entries.reduce((acc, e) => acc + e.weight, 0);
+    if (entries.length > 4 || Math.abs(sum - 1.0) > 1e-3 || entries.some((e) => e.weight < 0.01)) {
+      unnormalized += 1;
+    }
+  }
+  if (unnormalized > 0) {
+    issues.push(`${unnormalized} vertex/vertices violate PRD 5.4 skin weight rules.`);
+  }
+
+  return {
+    passed: issues.length === 0,
+    landmarkCoverage: `${placedCount}/${totalCount}`,
+    maxSymmetryErrorM,
+    jointCycleDetected,
+    unnormalizedWeightVertices: unnormalized,
+    issues,
+  };
+}
+
+export function serializeAnnotationDocument(doc: AnnotationDocument): string {
+  return JSON.stringify(doc, null, 2);
+}
+
+export function parseAnnotationDocument(raw: string): AnnotationDocument {
+  const parsed = JSON.parse(raw) as Partial<AnnotationDocument>;
+  if (!parsed || typeof parsed !== "object" || typeof parsed.schema_version !== "string") {
+    throw new Error("Invalid annotation JSON document.");
+  }
+  return {
+    schema_version: parsed.schema_version,
+    assetName: typeof parsed.assetName === "string" ? parsed.assetName : "Annotated Asset",
+    landmarks: parsed.landmarks ?? {},
+    joints: parsed.joints ?? {},
+    weights: parsed.weights ?? {},
+    qa: parsed.qa ?? { verdict: "pending", reviewer: "", notes: "" },
+  };
+}
