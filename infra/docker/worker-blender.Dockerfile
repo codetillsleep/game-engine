@@ -1,5 +1,5 @@
 # GPL-isolated headless Blender LTS worker container (PRD Sections 2, 4, 13, 14).
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 ARG BLENDER_VERSION=4.2.3
 ENV PYTHONDONTWRITEBYTECODE=1 \
