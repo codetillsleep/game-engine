@@ -11,7 +11,16 @@ from cpu_worker.observability import configure_worker_observability
 
 broker_url = os.getenv("REDIS_URL", "redis://redis:6379/0")
 
-celery_app = Celery("cpu_worker", broker=broker_url, backend=broker_url)
+celery_app = Celery(
+    "cpu_worker",
+    broker=broker_url,
+    backend=broker_url,
+    include=[
+        "cpu_worker.tasks.ingest",
+        "cpu_worker.tasks.canonicalize",
+        "cpu_worker.tasks.analyze",
+    ],
+)
 celery_app.conf.update(
     task_default_queue="cpu",
     task_serializer="json",

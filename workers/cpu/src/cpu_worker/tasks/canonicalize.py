@@ -12,6 +12,7 @@ from opentelemetry import trace
 
 from cpu_worker.celery_app import celery_app
 from cpu_worker.observability import extract_trace_context
+from meshcore.analysis import analyze_mesh
 from meshcore.canonical import CanonicalMeta
 from meshcore.parsers import SupportedFormat, parse_mesh_bytes
 from meshcore.serializers import (
@@ -29,6 +30,7 @@ class CanonicalizeOutput:
     canonical_json: bytes
     preview_glb: bytes
     thumbnail_webp: bytes
+    analysis_json: bytes
     meta: CanonicalMeta
 
 
@@ -50,11 +52,14 @@ def canonicalize_asset_bytes(
     canonical_npz, canonical_json = serialize_canonical_bytes(mesh)
     preview_glb = export_preview_glb(mesh)
     thumbnail_webp = render_thumbnail_webp(mesh, size=512)
+    analysis_report = analyze_mesh(mesh)
+    analysis_json = analysis_report.to_json().encode("utf-8")
     return CanonicalizeOutput(
         canonical_npz=canonical_npz,
         canonical_json=canonical_json,
         preview_glb=preview_glb,
         thumbnail_webp=thumbnail_webp,
+        analysis_json=analysis_json,
         meta=mesh.meta,
     )
 
@@ -96,6 +101,7 @@ def canonicalize_asset(
         json_key = f"{base_dir}/canonical.json"
         preview_key = f"{base_dir}/preview.glb"
         thumb_key = f"{base_dir}/thumbnail.webp"
+        analysis_key = f"{base_dir}/analysis.json"
 
         s3.put_object(Bucket=bucket, Key=npz_key, Body=out.canonical_npz)
         s3.put_object(
@@ -116,6 +122,12 @@ def canonicalize_asset(
             Body=out.thumbnail_webp,
             ContentType="image/webp",
         )
+        s3.put_object(
+            Bucket=bucket,
+            Key=analysis_key,
+            Body=out.analysis_json,
+            ContentType="application/json",
+        )
 
         return {
             "asset_id": asset_id,
@@ -125,4 +137,5 @@ def canonicalize_asset(
             "canonical_json_key": json_key,
             "preview_glb_key": preview_key,
             "thumbnail_webp_key": thumb_key,
+            "analysis_json_key": analysis_key,
         }

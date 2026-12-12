@@ -8,6 +8,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import api.modules.analysis.models
 import api.modules.assets.models
 import api.modules.auth.models
 import api.modules.jobs.models

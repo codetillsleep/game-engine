@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.config import get_settings
 from api.errors import problem_response
+from api.modules.analysis.router import router as analysis_router
 from api.modules.assets.router import router as assets_router
 from api.modules.auth.orgs_router import router as orgs_router
 from api.modules.auth.router import router as auth_router
@@ -65,6 +66,7 @@ def create_app() -> FastAPI:
     v1_router.include_router(orgs_router)
     v1_router.include_router(projects_router)
     v1_router.include_router(assets_router)
+    v1_router.include_router(analysis_router)
     v1_router.include_router(jobs_router)
     v1_router.include_router(admin_router)
     application.include_router(v1_router)

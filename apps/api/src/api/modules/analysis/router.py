@@ -1,0 +1,246 @@
+"""Org-scoped asset analysis endpoints: POST :analyze and GET /analysis (P2-05)."""
+
+from __future__ import annotations
+
+import json
+import posixpath
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from api.db import get_db
+from api.modules.analysis.models import AssetAnalysis
+from api.modules.analysis.schemas import (
+    AnalyzeAssetRequest,
+    AnalyzeAssetResponse,
+    AssetAnalysisOut,
+)
+from api.modules.assets.models import Asset, AssetStatus, AssetVersion
+from api.modules.assets.router import TaskDispatcher, get_task_dispatcher
+from api.modules.auth.dependencies import CurrentPrincipal, require_role
+from api.modules.auth.models import OrgRole
+from api.modules.jobs.audit import record_audit_event, record_usage_event
+from api.modules.jobs.pubsub import JobEventBroker, get_job_event_broker
+from api.modules.jobs.service import create_job
+from meshcore.analysis import ANALYSIS_PIPELINE_VERSION
+
+router = APIRouter(tags=["analysis"])
+
+_require_viewer = require_role(OrgRole.OWNER, OrgRole.ADMIN, OrgRole.EDITOR, OrgRole.VIEWER)
+_require_editor = require_role(OrgRole.OWNER, OrgRole.ADMIN, OrgRole.EDITOR)
+
+
+def _to_analysis_out(row: AssetAnalysis) -> AssetAnalysisOut:
+    return AssetAnalysisOut(
+        id=row.id,
+        org_id=row.org_id,
+        asset_id=row.asset_id,
+        asset_version_id=row.asset_version_id,
+        input_sha256=row.input_sha256,
+        pipeline_version=row.pipeline_version,
+        schema_version=row.schema_version,
+        storage_key=row.storage_key,
+        compute_time_ms=row.compute_time_ms,
+        report=json.loads(row.report_json),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _resolve_org_asset_and_version(
+    db: Session,
+    *,
+    org_id: str,
+    asset_id: str,
+    version_id: str | None,
+) -> tuple[Asset, AssetVersion]:
+    asset = db.scalar(
+        select(Asset).where(
+            Asset.id == asset_id,
+            Asset.org_id == org_id,
+            Asset.deleted_at.is_(None),
+        )
+    )
+    if asset is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found.")
+
+    if version_id is not None:
+        version = db.scalar(
+            select(AssetVersion).where(
+                AssetVersion.id == version_id,
+                AssetVersion.asset_id == asset.id,
+                AssetVersion.org_id == org_id,
+            )
+        )
+    elif asset.current_version_id is not None:
+        version = db.scalar(
+            select(AssetVersion).where(
+                AssetVersion.id == asset.current_version_id,
+                AssetVersion.asset_id == asset.id,
+                AssetVersion.org_id == org_id,
+            )
+        )
+    else:
+        version = db.scalar(
+            select(AssetVersion)
+            .where(AssetVersion.asset_id == asset.id, AssetVersion.org_id == org_id)
+            .order_by(AssetVersion.version_number.desc())
+            .limit(1)
+        )
+
+    if version is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Asset version not found.",
+        )
+    return asset, version
+
+
+@router.post(
+    "/assets/{asset_id}:analyze",
+    response_model=AnalyzeAssetResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def trigger_asset_analysis(
+    asset_id: str,
+    response: Response,
+    payload: AnalyzeAssetRequest | None = None,
+    principal: CurrentPrincipal = Depends(_require_editor),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+    broker: JobEventBroker = Depends(get_job_event_broker),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
+) -> AnalyzeAssetResponse:
+    """Return cached analysis report or enqueue async CPU analysis job (P2-05)."""
+    req = payload or AnalyzeAssetRequest()
+    asset, version = _resolve_org_asset_and_version(
+        db,
+        org_id=principal.org_id,
+        asset_id=asset_id,
+        version_id=req.version_id,
+    )
+
+    if version.status != AssetStatus.READY.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Asset version is in status '{version.status}' and cannot be analyzed yet.",
+        )
+
+    if not req.force and version.sha256:
+        cached = db.scalar(
+            select(AssetAnalysis).where(
+                AssetAnalysis.org_id == principal.org_id,
+                AssetAnalysis.asset_version_id == version.id,
+                AssetAnalysis.input_sha256 == version.sha256,
+                AssetAnalysis.pipeline_version == ANALYSIS_PIPELINE_VERSION,
+            )
+        )
+        if cached is not None:
+            response.status_code = status.HTTP_200_OK
+            return AnalyzeAssetResponse(
+                cached=True,
+                job_id=None,
+                status="succeeded",
+                analysis=_to_analysis_out(cached),
+            )
+
+    base_dir = posixpath.dirname(version.storage_key)
+    canonical_npz_key = f"{base_dir}/canonical.npz"
+    canonical_json_key = f"{base_dir}/canonical.json"
+    analysis_key = f"{base_dir}/analysis.json"
+    input_sha256 = version.sha256 or ""
+
+    task_kwargs = {
+        "asset_id": asset.id,
+        "version_id": version.id,
+        "canonical_npz_key": canonical_npz_key,
+        "canonical_json_key": canonical_json_key,
+        "analysis_key": analysis_key,
+        "input_sha256": input_sha256,
+        "pipeline_version": ANALYSIS_PIPELINE_VERSION,
+        "force": req.force,
+    }
+    job, created = create_job(
+        db,
+        org_id=principal.org_id,
+        created_by=principal.user_id,
+        job_type="analyze",
+        input_refs=task_kwargs,
+        idempotency_key=idempotency_key,
+        pipeline_version=ANALYSIS_PIPELINE_VERSION,
+        broker=broker,
+    )
+    if created:
+        task_id = dispatcher.dispatch(
+            "cpu_worker.tasks.analyze_asset",
+            kwargs={"job_id": job.id, **task_kwargs},
+            queue="cpu",
+        )
+        job.celery_task_id = task_id
+        record_audit_event(
+            db,
+            org_id=principal.org_id,
+            actor_user_id=principal.user_id,
+            action="asset.analyze_requested",
+            resource_type="asset_version",
+            resource_id=version.id,
+            metadata={"job_id": job.id, "force": req.force},
+        )
+        record_usage_event(
+            db,
+            org_id=principal.org_id,
+            metric="analysis_requested",
+            quantity=1,
+            resource_id=version.id,
+            metadata={"asset_id": asset.id, "job_id": job.id},
+        )
+        db.commit()
+        db.refresh(job)
+
+    return AnalyzeAssetResponse(
+        cached=False,
+        job_id=job.id,
+        status=job.state,
+        analysis=None,
+    )
+
+
+@router.get("/assets/{asset_id}/analysis", response_model=AssetAnalysisOut)
+def get_asset_analysis(
+    asset_id: str,
+    version_id: str | None = Query(default=None),
+    principal: CurrentPrincipal = Depends(_require_viewer),
+    db: Session = Depends(get_db),
+) -> AssetAnalysisOut:
+    """Return latest persisted org-scoped AnalysisReport for an asset version (P2-05)."""
+    _, version = _resolve_org_asset_and_version(
+        db,
+        org_id=principal.org_id,
+        asset_id=asset_id,
+        version_id=version_id,
+    )
+
+    row = db.scalar(
+        select(AssetAnalysis).where(
+            AssetAnalysis.org_id == principal.org_id,
+            AssetAnalysis.asset_version_id == version.id,
+            AssetAnalysis.pipeline_version == ANALYSIS_PIPELINE_VERSION,
+        )
+    )
+    if row is None:
+        row = db.scalar(
+            select(AssetAnalysis)
+            .where(
+                AssetAnalysis.org_id == principal.org_id,
+                AssetAnalysis.asset_version_id == version.id,
+            )
+            .order_by(AssetAnalysis.created_at.desc())
+            .limit(1)
+        )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Analysis report not found for this asset version.",
+        )
+    return _to_analysis_out(row)

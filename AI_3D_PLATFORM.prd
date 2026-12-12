@@ -192,11 +192,11 @@ DONE WHEN:
 Goal: understand meshes; build data + benchmark infra for rigging. Est: 12-20 wks (prov). Start dataset work at end of P1.
 
 ### M1 Geometry/topology
-- [ ] P2-01 adjacency, components, boundary loops, face adjacency
-- [ ] P2-02 manifold/watertight, Euler/genus, non-manifold edges/verts, degenerate faces, duplicate verts, winding
-- [ ] P2-03 bbox, area, volume, centroid, PCA axes, bilateral symmetry plane + score
-- [ ] P2-04 normals, mean/Gaussian curvature (float64), histograms; test on sphere/cylinder/torus
-- [ ] P2-05 Analysis Report JSON (versioned), auto-run after ingest, cached by input hash + pipeline version
+- [x] P2-01 adjacency, components, boundary loops, face adjacency
+- [x] P2-02 manifold/watertight, Euler/genus, non-manifold edges/verts, degenerate faces, duplicate verts, winding
+- [x] P2-03 bbox, area, volume, centroid, PCA axes, bilateral symmetry plane + score
+- [x] P2-04 normals, mean/Gaussian curvature (float64), histograms; test on sphere/cylinder/torus
+- [x] P2-05 Analysis Report JSON (versioned), auto-run after ingest, cached by input hash + pipeline version
 ### M2 Validation + repair
 - [ ] P2-06 Issue detection with error/warn/info; rig-readiness score 0-100 (documented rubric)
 - [ ] P2-07 Repair ops (merge dupes, drop degenerate, fix winding, fill small holes, drop loose parts, split non-manifold); each creates NEW version + change log; original untouched
