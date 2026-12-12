@@ -1,4 +1,4 @@
-FROM node:22-alpine
+FROM node:25-alpine
 
 ENV NODE_ENV=development \
     NEXT_TELEMETRY_DISABLED=1
