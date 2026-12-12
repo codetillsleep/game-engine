@@ -11,7 +11,12 @@ from gpu_worker.observability import configure_worker_observability
 
 broker_url = os.getenv("REDIS_URL", "redis://redis:6379/0")
 
-celery_app = Celery("gpu_worker", broker=broker_url, backend=broker_url)
+celery_app = Celery(
+    "gpu_worker",
+    broker=broker_url,
+    backend=broker_url,
+    include=["gpu_worker.tasks.inference"],
+)
 celery_app.conf.update(
     task_default_queue="gpu",
     task_serializer="json",
@@ -24,6 +29,6 @@ celery_app.conf.update(
 )
 
 
-@worker_process_init.connect
+@worker_process_init.connect  # type: ignore[untyped-decorator]
 def _init_observability(**_kwargs: object) -> None:
     configure_worker_observability("ai3d-worker-gpu")

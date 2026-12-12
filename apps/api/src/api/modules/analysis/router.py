@@ -10,11 +10,16 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from api.db import get_db, new_id, utcnow
-from api.modules.analysis.models import AssetAnalysis
+from api.modules.analysis.models import AssetAnalysis, AssetClassification, AssetLandmarks
 from api.modules.analysis.schemas import (
     AnalyzeAssetRequest,
     AnalyzeAssetResponse,
     AssetAnalysisOut,
+    AssetClassificationOut,
+    AssetLandmarksOut,
+    ClassificationOverrideRequest,
+    LandmarkPointOut,
+    PoseSummaryOut,
     RepairAssetRequest,
     RepairAssetResponse,
 )
@@ -26,6 +31,7 @@ from api.modules.jobs.audit import record_audit_event, record_usage_event
 from api.modules.jobs.pubsub import JobEventBroker, get_job_event_broker
 from api.modules.jobs.service import create_job
 from meshcore.analysis import ANALYSIS_PIPELINE_VERSION
+from meshcore.intelligence import INTELLIGENCE_SCHEMA_VERSION
 from meshcore.repair import REPAIR_OPERATIONS
 
 router = APIRouter(tags=["analysis"])
@@ -402,3 +408,185 @@ def get_asset_analysis(
             detail="Analysis report not found for this asset version.",
         )
     return _to_analysis_out(row)
+
+
+def _to_classification_out(row: AssetClassification) -> AssetClassificationOut:
+    effective = (
+        row.user_override_class
+        if row.is_user_override and row.user_override_class
+        else row.predicted_class
+    )
+    return AssetClassificationOut(
+        id=row.id,
+        org_id=row.org_id,
+        asset_id=row.asset_id,
+        asset_version_id=row.asset_version_id,
+        effective_class=effective,
+        predicted_class=row.predicted_class,
+        probabilities=json.loads(row.probabilities_json),
+        confidence=row.confidence,
+        temperature=row.temperature,
+        is_ood=row.is_ood,
+        ood=json.loads(row.ood_json),
+        user_override_class=row.user_override_class,
+        is_user_override=row.is_user_override,
+        override_by_user_id=row.override_by_user_id,
+        override_note=row.override_note,
+        model_name=row.model_name,
+        model_version=row.model_version,
+        input_sha256=row.input_sha256,
+        schema_version=row.schema_version,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _to_landmarks_out(row: AssetLandmarks) -> AssetLandmarksOut:
+    points = [LandmarkPointOut(**item) for item in json.loads(row.landmarks_json)]
+    return AssetLandmarksOut(
+        id=row.id,
+        org_id=row.org_id,
+        asset_id=row.asset_id,
+        asset_version_id=row.asset_version_id,
+        landmarks=points,
+        pose=PoseSummaryOut(
+            pose=row.pose,
+            pose_confidence=row.pose_confidence,
+            up_axis=row.up_axis,
+            up_axis_confidence=row.up_axis_confidence,
+            facing=row.facing,
+            facing_confidence=row.facing_confidence,
+        ),
+        model_name=row.model_name,
+        model_version=row.model_version,
+        input_sha256=row.input_sha256,
+        schema_version=row.schema_version,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.get("/assets/{asset_id}/landmarks", response_model=AssetLandmarksOut)
+def get_asset_landmarks(
+    asset_id: str,
+    version_id: str | None = Query(default=None),
+    principal: CurrentPrincipal = Depends(_require_viewer),
+    db: Session = Depends(get_db),
+) -> AssetLandmarksOut:
+    """Return predicted 22-point landmarks and pose/orientation for an asset version (P2-18)."""
+    _, version = _resolve_org_asset_and_version(
+        db,
+        org_id=principal.org_id,
+        asset_id=asset_id,
+        version_id=version_id,
+    )
+    row = db.scalar(
+        select(AssetLandmarks).where(
+            AssetLandmarks.org_id == principal.org_id,
+            AssetLandmarks.asset_version_id == version.id,
+        )
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Landmarks not found for this asset version.",
+        )
+    return _to_landmarks_out(row)
+
+
+@router.get("/assets/{asset_id}/classification", response_model=AssetClassificationOut)
+def get_asset_classification(
+    asset_id: str,
+    version_id: str | None = Query(default=None),
+    principal: CurrentPrincipal = Depends(_require_viewer),
+    db: Session = Depends(get_db),
+) -> AssetClassificationOut:
+    """Return calibrated mesh classification, OOD status, and user override (P2-16, P2-19)."""
+    _, version = _resolve_org_asset_and_version(
+        db,
+        org_id=principal.org_id,
+        asset_id=asset_id,
+        version_id=version_id,
+    )
+    row = db.scalar(
+        select(AssetClassification).where(
+            AssetClassification.org_id == principal.org_id,
+            AssetClassification.asset_version_id == version.id,
+        )
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Classification not found for this asset version.",
+        )
+    return _to_classification_out(row)
+
+
+@router.put("/assets/{asset_id}/classification", response_model=AssetClassificationOut)
+def override_asset_classification(
+    asset_id: str,
+    payload: ClassificationOverrideRequest,
+    principal: CurrentPrincipal = Depends(_require_editor),
+    db: Session = Depends(get_db),
+) -> AssetClassificationOut:
+    """Apply an org-scoped user classification override while preserving predictions."""
+    asset, version = _resolve_org_asset_and_version(
+        db,
+        org_id=principal.org_id,
+        asset_id=asset_id,
+        version_id=payload.version_id,
+    )
+    now = utcnow()
+    row = db.scalar(
+        select(AssetClassification).where(
+            AssetClassification.org_id == principal.org_id,
+            AssetClassification.asset_version_id == version.id,
+        )
+    )
+    if row is None:
+        row = AssetClassification(
+            id=new_id(),
+            org_id=principal.org_id,
+            asset_id=asset.id,
+            asset_version_id=version.id,
+            predicted_class=payload.classification,
+            probabilities_json=json.dumps({payload.classification: 1.0}),
+            confidence=1.0,
+            temperature=1.0,
+            is_ood=False,
+            ood_json=json.dumps({}),
+            user_override_class=payload.classification,
+            is_user_override=True,
+            override_by_user_id=principal.user_id,
+            override_note=payload.note,
+            model_name="user_override",
+            model_version="manual",
+            input_sha256=version.sha256 or "",
+            schema_version=INTELLIGENCE_SCHEMA_VERSION,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(row)
+    else:
+        row.user_override_class = payload.classification
+        row.is_user_override = True
+        row.override_by_user_id = principal.user_id
+        row.override_note = payload.note
+        row.updated_at = now
+
+    record_audit_event(
+        db,
+        org_id=principal.org_id,
+        actor_user_id=principal.user_id,
+        action="asset.classification_overridden",
+        resource_type="asset_version",
+        resource_id=version.id,
+        metadata={
+            "asset_id": asset.id,
+            "classification": payload.classification,
+            "predicted_class": row.predicted_class,
+        },
+    )
+    db.commit()
+    db.refresh(row)
+    return _to_classification_out(row)

@@ -211,10 +211,10 @@ Goal: understand meshes; build data + benchmark infra for rigging. Est: 12-20 wk
 - [x] P2-14 meshcore builders for point cloud, graph, voxel; deterministic w/ seed; inverse transform stored
 - [x] P2-15 NPZ + JSON/YAML metadata persistence; parity test: offline vs online features identical within 1e-6
 ### M5 Baseline models
-- [ ] P2-16 Classifier (PointNet++ or DGCNN): humanoid / stylized humanoid / quadruped / creature / prop / vehicle / environment / unknown; temperature-scaled confidence; report ECE
-- [ ] P2-17 Pose (T/A/other), up-axis, facing
-- [ ] P2-18 Landmark detector v0 (24 pts + confidence); report normalized error per landmark
-- [ ] P2-19 OOD detection; model registry (dataset version, config, commit, metrics, license notes)
+- [x] P2-16 Classifier (PointNet++ or DGCNN): humanoid / stylized humanoid / quadruped / creature / prop / vehicle / environment / unknown; temperature-scaled confidence; report ECE
+- [x] P2-17 Pose (T/A/other), up-axis, facing
+- [x] P2-18 Landmark detector v0 (24 pts + confidence); report normalized error per landmark
+- [x] P2-19 OOD detection; model registry (dataset version, config, commit, metrics, license notes)
 ### M6 Benchmark
 - [ ] P2-20 Harness: PointNet++, Point Transformer (v1-v3), DGCNN/EdgeConv or GAT (PyG), sparse-conv; identical splits, >=3 seeds, mean+-std
 - [ ] P2-21 Slice analysis; compute + data-volume plan for Phase 3; revised Phase 3 estimate; go/no-go memo

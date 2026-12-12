@@ -10,6 +10,9 @@ requires-python = ">=3.11"
 dependencies = [
   "celery>=5.4",
   "redis>=5.2",
+  "boto3>=1.35",
+  "torch>=2.4",
+  "safetensors>=0.4",
   "opentelemetry-api>=1.28",
   "opentelemetry-sdk>=1.28",
   "opentelemetry-exporter-otlp>=1.28",

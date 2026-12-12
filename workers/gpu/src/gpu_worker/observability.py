@@ -44,7 +44,7 @@ def configure_worker_opentelemetry(
         trace.set_tracer_provider(provider)
 
     if not _CELERY_INSTRUMENTED:
-        CeleryInstrumentor().instrument()
+        CeleryInstrumentor().instrument()  # type: ignore[no-untyped-call]
         _CELERY_INSTRUMENTED = True
 
     return provider

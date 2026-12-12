@@ -16,6 +16,17 @@ RepairOpName = Literal[
     "fix_winding",
 ]
 
+AssetClassName = Literal[
+    "humanoid",
+    "stylized_humanoid",
+    "quadruped",
+    "creature",
+    "prop",
+    "vehicle",
+    "environment",
+    "unknown",
+]
+
 
 class AnalyzeAssetRequest(BaseModel):
     """Request payload for POST /v1/assets/{asset_id}:analyze."""
@@ -68,3 +79,74 @@ class RepairAssetResponse(BaseModel):
     target_version_id: str
     target_version_number: int
     operations: list[str]
+
+
+class LandmarkPointOut(BaseModel):
+    """Canonical landmark coordinate prediction in meters."""
+
+    id: str
+    xyz: list[float]
+    confidence: float
+    method: str
+
+
+class PoseSummaryOut(BaseModel):
+    """Predicted humanoid pose, up-axis, and facing orientation."""
+
+    pose: str
+    pose_confidence: float
+    up_axis: str
+    up_axis_confidence: float
+    facing: str
+    facing_confidence: float
+
+
+class AssetLandmarksOut(BaseModel):
+    """Serialized AssetLandmarks response for GET /v1/assets/{id}/landmarks."""
+
+    id: str
+    org_id: str
+    asset_id: str
+    asset_version_id: str
+    landmarks: list[LandmarkPointOut]
+    pose: PoseSummaryOut
+    model_name: str
+    model_version: str
+    input_sha256: str
+    schema_version: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ClassificationOverrideRequest(BaseModel):
+    """Request payload for PUT /v1/assets/{id}/classification."""
+
+    classification: AssetClassName
+    version_id: str | None = Field(default=None, max_length=36)
+    note: str | None = Field(default=None, max_length=512)
+
+
+class AssetClassificationOut(BaseModel):
+    """Serialized AssetClassification response with user override status."""
+
+    id: str
+    org_id: str
+    asset_id: str
+    asset_version_id: str
+    effective_class: str
+    predicted_class: str
+    probabilities: dict[str, float]
+    confidence: float
+    temperature: float
+    is_ood: bool
+    ood: dict[str, Any]
+    user_override_class: str | None
+    is_user_override: bool
+    override_by_user_id: str | None
+    override_note: str | None
+    model_name: str
+    model_version: str
+    input_sha256: str
+    schema_version: str
+    created_at: datetime
+    updated_at: datetime

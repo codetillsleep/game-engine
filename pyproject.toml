@@ -37,6 +37,7 @@ mypy_path = [
   "packages/meshcore/src",
   "packages/rigcore/src",
   "packages/providers/src",
+  "workers/gpu/src",
 ]
 
 [[tool.mypy.overrides]]
@@ -51,6 +52,8 @@ module = [
   "pygltflib",
   "fast_simplification",
   "yaml",
+  "safetensors",
+  "safetensors.*",
 ]
 ignore_missing_imports = true
 
