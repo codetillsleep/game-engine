@@ -10,6 +10,7 @@ import torch
 
 from cpu_worker.tasks.canonicalize import canonicalize_asset_bytes
 from gpu_worker.models import (
+    ALL_ARCHITECTURES,
     LandmarkDetectorV0,
     MeshClassifierModel,
     ModelRegistry,
@@ -22,23 +23,26 @@ from gpu_worker.models import (
     fit_temperature,
     load_verified_safetensors,
     save_verified_safetensors,
+    voxel_grid_to_sparse_tensor,
 )
 from gpu_worker.tasks.inference import run_intelligence_inference
+from meshcore.features import build_voxel_grid
 from meshcore.intelligence import (
     ASSET_CLASSES,
     AXIS_DIRECTIONS,
     HUMANOID_LANDMARK_IDS,
     POSE_CLASSES,
 )
+from meshcore.parsers import SupportedFormat, parse_mesh_bytes
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GOLDEN_HUMANOID = REPO_ROOT / "tests" / "golden_meshes" / "humanoid_proxy.glb"
 
 
-@pytest.mark.parametrize("arch", ["pointnet2", "dgcnn"])
-def test_model_forward_shapes_for_both_backbones(arch: str) -> None:
+@pytest.mark.parametrize("arch", ALL_ARCHITECTURES)
+def test_model_forward_shapes_for_all_backbones(arch: str) -> None:
     torch.manual_seed(0)
-    x = torch.randn((2, 256, 8), dtype=torch.float32)
+    x = torch.randn((2, 128, 8), dtype=torch.float32)
 
     cls_model = MeshClassifierModel(architecture=arch)  # type: ignore[arg-type]
     cls_model.eval()
@@ -61,6 +65,15 @@ def test_model_forward_shapes_for_both_backbones(arch: str) -> None:
     assert lm_xyz.shape == (2, len(HUMANOID_LANDMARK_IDS), 3)
     assert lm_conf.shape == (2, len(HUMANOID_LANDMARK_IDS))
     assert torch.all((lm_conf >= 0.0) & (lm_conf <= 1.0))
+
+
+def test_sparse_voxel_grid_tensor_interop() -> None:
+    mesh = parse_mesh_bytes(GOLDEN_HUMANOID.read_bytes(), source_format=SupportedFormat.GLB)
+    vox = build_voxel_grid(mesh, resolution=64, mode="occupancy", seed=0)
+    sparse = voxel_grid_to_sparse_tensor(vox, device="cpu")
+    assert sparse.is_sparse
+    assert tuple(sparse.shape) == (64, 64, 64)
+    assert int(sparse._nnz()) == int(vox.coords.shape[0])
 
 
 def test_safetensors_checksum_and_pickle_rejection(tmp_path: Path) -> None:

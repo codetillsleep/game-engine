@@ -3,6 +3,7 @@
 from gpu_worker.models.calibration import ECEReport, compute_ece, fit_temperature
 from gpu_worker.models.dgcnn import DGCNNBackbone, EdgeConvBlock
 from gpu_worker.models.heads import (
+    ALL_ARCHITECTURES,
     ArchitectureName,
     LandmarkDetectorV0,
     MeshClassifierModel,
@@ -10,6 +11,7 @@ from gpu_worker.models.heads import (
     build_backbone,
 )
 from gpu_worker.models.ood import OODDetector, compute_auroc, compute_fpr_at_95_tpr
+from gpu_worker.models.point_transformer import PointTransformerBackbone, PointTransformerBlock
 from gpu_worker.models.pointnet2 import FeaturePropagation, PointNetPPBackbone, SetAbstraction
 from gpu_worker.models.registry import ModelRegistry, ModelRegistryEntry, compute_config_hash
 from gpu_worker.models.safetensors_io import (
@@ -17,8 +19,10 @@ from gpu_worker.models.safetensors_io import (
     load_verified_safetensors,
     save_verified_safetensors,
 )
+from gpu_worker.models.sparse_conv import SparseVoxelConvBackbone, voxel_grid_to_sparse_tensor
 
 __all__ = [
+    "ALL_ARCHITECTURES",
     "ArchitectureName",
     "DGCNNBackbone",
     "ECEReport",
@@ -30,8 +34,11 @@ __all__ = [
     "ModelRegistryEntry",
     "OODDetector",
     "PointNetPPBackbone",
+    "PointTransformerBackbone",
+    "PointTransformerBlock",
     "PoseOrientationModel",
     "SetAbstraction",
+    "SparseVoxelConvBackbone",
     "build_backbone",
     "compute_auroc",
     "compute_config_hash",
@@ -41,4 +48,5 @@ __all__ = [
     "fit_temperature",
     "load_verified_safetensors",
     "save_verified_safetensors",
+    "voxel_grid_to_sparse_tensor",
 ]

@@ -9,7 +9,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from gpu_worker.models.dgcnn import DGCNNBackbone
+from gpu_worker.models.point_transformer import PointTransformerBackbone
 from gpu_worker.models.pointnet2 import PointNetPPBackbone
+from gpu_worker.models.sparse_conv import SparseVoxelConvBackbone
 from meshcore.intelligence import (
     ASSET_CLASSES,
     AXIS_DIRECTIONS,
@@ -17,7 +19,13 @@ from meshcore.intelligence import (
     POSE_CLASSES,
 )
 
-ArchitectureName = Literal["pointnet2", "dgcnn"]
+ArchitectureName = Literal["pointnet2", "dgcnn", "point_transformer", "sparse_conv"]
+ALL_ARCHITECTURES: tuple[ArchitectureName, ...] = (
+    "pointnet2",
+    "dgcnn",
+    "point_transformer",
+    "sparse_conv",
+)
 
 
 def build_backbone(
@@ -25,12 +33,16 @@ def build_backbone(
     *,
     in_channels: int = 8,
     emb_dim: int = 128,
-) -> PointNetPPBackbone | DGCNNBackbone:
+) -> PointNetPPBackbone | DGCNNBackbone | PointTransformerBackbone | SparseVoxelConvBackbone:
     """Instantiate a supported geometric backbone by name."""
     if architecture == "pointnet2":
         return PointNetPPBackbone(in_channels=in_channels, emb_dim=emb_dim)
     if architecture == "dgcnn":
         return DGCNNBackbone(in_channels=in_channels, emb_dim=emb_dim)
+    if architecture == "point_transformer":
+        return PointTransformerBackbone(in_channels=in_channels, emb_dim=emb_dim)
+    if architecture == "sparse_conv":
+        return SparseVoxelConvBackbone(in_channels=in_channels, emb_dim=emb_dim)
     raise ValueError(f"Unsupported architecture: {architecture!r}")
 
 

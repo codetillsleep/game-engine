@@ -10,7 +10,7 @@ import json
 import os
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Protocol
 
 import boto3
 import numpy as np
@@ -90,9 +90,15 @@ def point_cloud_to_tensor(
 
 
 def _as_arch(name: str) -> ArchitectureName:
-    if name not in ("pointnet2", "dgcnn"):
-        raise ValueError(f"Unsupported architecture in registry: {name!r}")
-    return cast(Literal["pointnet2", "dgcnn"], name)
+    if name == "pointnet2":
+        return "pointnet2"
+    if name == "dgcnn":
+        return "dgcnn"
+    if name == "point_transformer":
+        return "point_transformer"
+    if name == "sparse_conv":
+        return "sparse_conv"
+    raise ValueError(f"Unsupported architecture in registry: {name!r}")
 
 
 def run_intelligence_on_mesh(
