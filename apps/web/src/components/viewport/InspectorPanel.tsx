@@ -4,6 +4,7 @@ import {
   formatBytes,
   type LodStrategy,
   type MeshStats,
+  type RepairOpName,
 } from "@/lib/viewport";
 
 interface InspectorPanelProps {
@@ -13,6 +14,15 @@ interface InspectorPanelProps {
   fps: number | null;
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  highlightedIssueCodes: Set<string>;
+  onToggleIssueHighlight: (code: string) => void;
+  selectedRepairOps: Set<RepairOpName>;
+  onToggleRepairOp: (op: RepairOpName) => void;
+  onAutoFix: () => void;
+  repairBusy: boolean;
+  canRestoreOriginal: boolean;
+  onRestoreOriginal: () => void;
+  repairBanner: string | null;
 }
 
 export function InspectorPanel({
@@ -22,6 +32,15 @@ export function InspectorPanel({
   fps,
   collapsed,
   onToggleCollapsed,
+  highlightedIssueCodes,
+  onToggleIssueHighlight,
+  selectedRepairOps,
+  onToggleRepairOp,
+  onAutoFix,
+  repairBusy,
+  canRestoreOriginal,
+  onRestoreOriginal,
+  repairBanner,
 }: InspectorPanelProps) {
   if (collapsed) {
     return (
@@ -156,33 +175,115 @@ export function InspectorPanel({
         </div>
       </section>
 
-      <section className="space-y-1.5">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-          Issues ({stats.issues.length})
-        </h3>
+      <section className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+            Rig Readiness ({stats.rigReadiness.score}/100)
+          </h3>
+          <span
+            className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${
+              stats.rigReadiness.grade === "ready"
+                ? "bg-emerald-950 text-emerald-300"
+                : stats.rigReadiness.grade === "needs_repair"
+                  ? "bg-amber-950 text-amber-300"
+                  : "bg-red-950 text-red-300"
+            }`}
+          >
+            {stats.rigReadiness.grade.replace("_", " ")}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+            Issues ({stats.issues.length})
+          </h4>
+          <div className="flex items-center gap-1.5">
+            {canRestoreOriginal ? (
+              <button
+                type="button"
+                onClick={onRestoreOriginal}
+                className="rounded border border-neutral-700 px-2 py-1 text-[10px] font-medium text-neutral-200 hover:bg-neutral-800"
+              >
+                Restore Original
+              </button>
+            ) : null}
+            {stats.issues.some((i) => i.repairOp !== null) ? (
+              <button
+                type="button"
+                disabled={repairBusy || selectedRepairOps.size === 0}
+                onClick={onAutoFix}
+                className="rounded bg-sky-500 px-2.5 py-1 text-[10px] font-semibold text-neutral-950 hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {repairBusy ? "Fixing..." : "Auto-fix"}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {repairBanner ? (
+          <p className="rounded-lg border border-sky-800 bg-sky-950/50 p-2 text-[11px] text-sky-200">
+            {repairBanner}
+          </p>
+        ) : null}
+
         {stats.issues.length === 0 ? (
           <p className="rounded-lg border border-emerald-900/60 bg-emerald-950/30 p-2 text-emerald-300">
             No geometry issues detected.
           </p>
         ) : (
           <ul className="space-y-1.5">
-            {stats.issues.map((issue) => (
-              <li
-                key={issue.code}
-                className={`rounded-md border p-2 ${
-                  issue.severity === "error"
-                    ? "border-red-800 bg-red-950/50 text-red-200"
-                    : issue.severity === "warn"
-                      ? "border-amber-800 bg-amber-950/40 text-amber-200"
-                      : "border-neutral-800 bg-neutral-900/60 text-neutral-300"
-                }`}
-              >
-                <span className="font-mono text-[10px] font-semibold uppercase">
-                  [{issue.severity}] {issue.code}
-                </span>
-                <p className="mt-0.5 text-[11px]">{issue.message}</p>
-              </li>
-            ))}
+            {stats.issues.map((issue) => {
+              const highlighted = highlightedIssueCodes.has(issue.code);
+              const op = issue.repairOp ?? null;
+              const checked = op !== null ? selectedRepairOps.has(op) : false;
+              const hasPoints = Boolean(issue.highlightPoints && issue.highlightPoints.length > 0);
+              return (
+                <li
+                  key={issue.code}
+                  className={`rounded-md border p-2 ${
+                    issue.severity === "error"
+                      ? "border-red-800 bg-red-950/50 text-red-200"
+                      : issue.severity === "warn"
+                        ? "border-amber-800 bg-amber-950/40 text-amber-200"
+                        : "border-neutral-800 bg-neutral-900/60 text-neutral-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="font-mono text-[10px] font-semibold uppercase">
+                      [{issue.severity}] {issue.code}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {hasPoints ? (
+                        <button
+                          type="button"
+                          aria-pressed={highlighted}
+                          onClick={() => onToggleIssueHighlight(issue.code)}
+                          className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                            highlighted
+                              ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                              : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
+                          }`}
+                        >
+                          {highlighted ? "Hide" : "Highlight"}
+                        </button>
+                      ) : null}
+                      {op !== null ? (
+                        <label className="flex cursor-pointer items-center gap-1 text-[10px]">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => onToggleRepairOp(op)}
+                            className="h-3 w-3 accent-sky-400"
+                          />
+                          <span>Fix</span>
+                        </label>
+                      ) : null}
+                    </div>
+                  </div>
+                  <p className="mt-0.5 text-[11px]">{issue.message}</p>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

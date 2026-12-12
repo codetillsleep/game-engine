@@ -198,10 +198,10 @@ Goal: understand meshes; build data + benchmark infra for rigging. Est: 12-20 wk
 - [x] P2-04 normals, mean/Gaussian curvature (float64), histograms; test on sphere/cylinder/torus
 - [x] P2-05 Analysis Report JSON (versioned), auto-run after ingest, cached by input hash + pipeline version
 ### M2 Validation + repair
-- [ ] P2-06 Issue detection with error/warn/info; rig-readiness score 0-100 (documented rubric)
-- [ ] P2-07 Repair ops (merge dupes, drop degenerate, fix winding, fill small holes, drop loose parts, split non-manifold); each creates NEW version + change log; original untouched
-- [ ] P2-08 Repair UI: highlight issues in viewport, Auto-fix, per-issue toggles
-- [ ] P2-09 Remesh/decimate to triangle budget for model inputs (Hausdorff <1% bbox diag, prov)
+- [x] P2-06 Issue detection with error/warn/info; rig-readiness score 0-100 (documented rubric)
+- [x] P2-07 Repair ops (merge dupes, drop degenerate, fix winding, fill small holes, drop loose parts, split non-manifold); each creates NEW version + change log; original untouched
+- [x] P2-08 Repair UI: highlight issues in viewport, Auto-fix, per-issue toggles
+- [x] P2-09 Remesh/decimate to triangle budget for model inputs (Hausdorff <1% bbox diag, prov)
 ### M3 Data program
 - [ ] P2-10 Ingestion CLI: license tag, dedupe, quality filter; no license record => excluded
 - [ ] P2-11 Annotation web tool (landmarks, joints, weights, QA) + guidelines

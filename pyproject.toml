@@ -48,6 +48,7 @@ module = [
   "trimesh",
   "trimesh.*",
   "pygltflib",
+  "fast_simplification",
 ]
 ignore_missing_imports = true
 

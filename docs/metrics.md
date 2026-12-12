@@ -8,7 +8,7 @@ All targets marked `(prov)` in `AI_3D_PLATFORM.prd` are **provisional**. Never i
 | 1M triangles viewport frame rate | P1 | >= 30 fps (prov) | 144 fps (1M tri procedural stress-test mesh in /viewer) | Windows / NVIDIA RTX 3050 6 GB / Chrome / 2026-12-12 | Measured live via 1M Tri Benchmark button (vsync-capped at 144 Hz) |
 | Ingest latency (50 MB / 500k tris) | P1 / All | median < 60 s (prov) | TBD | TBD | End-to-end ingest + canonicalize |
 | Analysis latency (<= 200k tris) | P2 / All | median < 45 s (prov) | TBD | TBD | Geometry + topology analysis |
-| Remesh/decimate Hausdorff error | P2 | < 1% bbox diag (prov) | TBD | TBD | Model input budget |
+| Remesh/decimate Hausdorff error | P2 | < 1% bbox diag (prov) | 0.080% (sphere 5120->2000 tris), 0.235% (torus 2304->1000 tris) | Windows dev host / 2026-12-12 | `fast-simplification` QEM `agg=5`, symmetric surface Hausdorff in `float64` |
 | Held-out humanoids passing all validators + deformation (no edit) | P3 | >= 70% (prov) | TBD | TBD | Final gate set from P2 benchmark |
 | Median auto-rig time (<= 100k tris) | P3 | < 3 min (prov) | TBD | TBD | Reference GPU TBD |
 | p95 auto-rig time (<= 100k tris) | P3 | < 8 min (prov) | TBD | TBD | Reference GPU TBD |

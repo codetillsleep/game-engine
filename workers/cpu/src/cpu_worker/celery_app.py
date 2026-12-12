@@ -19,6 +19,7 @@ celery_app = Celery(
         "cpu_worker.tasks.ingest",
         "cpu_worker.tasks.canonicalize",
         "cpu_worker.tasks.analyze",
+        "cpu_worker.tasks.repair",
     ],
 )
 celery_app.conf.update(

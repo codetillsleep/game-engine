@@ -259,3 +259,92 @@ export function getAssetDownloadUrl(
     orgId,
   });
 }
+
+export type RepairOpName =
+  | "merge_duplicates"
+  | "drop_degenerate"
+  | "split_non_manifold"
+  | "drop_loose_parts"
+  | "fill_small_holes"
+  | "fix_winding";
+
+export interface AssetAnalysisOut {
+  id: string;
+  org_id: string;
+  asset_id: string;
+  asset_version_id: string;
+  input_sha256: string;
+  pipeline_version: string;
+  schema_version: string;
+  storage_key: string;
+  compute_time_ms: number | null;
+  report: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AnalyzeAssetResponse {
+  cached: boolean;
+  job_id: string | null;
+  status: string;
+  analysis: AssetAnalysisOut | null;
+}
+
+export interface RepairAssetResponse {
+  job_id: string;
+  status: string;
+  source_version_id: string;
+  target_version_id: string;
+  target_version_number: number;
+  operations: string[];
+}
+
+export function getAssetAnalysis(
+  token: string,
+  orgId: string,
+  assetId: string,
+  versionId?: string,
+): Promise<AssetAnalysisOut> {
+  const qs = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+  return apiFetch<AssetAnalysisOut>(`/assets/${assetId}/analysis${qs}`, {
+    token,
+    orgId,
+  });
+}
+
+export function triggerAssetAnalyze(
+  token: string,
+  orgId: string,
+  assetId: string,
+  input: { version_id?: string; force?: boolean } = {},
+  idempotencyKey?: string,
+): Promise<AnalyzeAssetResponse> {
+  return apiFetch<AnalyzeAssetResponse>(`/assets/${assetId}:analyze`, {
+    method: "POST",
+    token,
+    orgId,
+    idempotencyKey,
+    body: input,
+  });
+}
+
+export function triggerAssetRepair(
+  token: string,
+  orgId: string,
+  assetId: string,
+  input: {
+    version_id?: string;
+    operations?: RepairOpName[];
+    max_hole_edges?: number;
+    min_component_face_ratio?: number;
+  } = {},
+  idempotencyKey?: string,
+): Promise<RepairAssetResponse> {
+  return apiFetch<RepairAssetResponse>(`/assets/${assetId}:repair`, {
+    method: "POST",
+    token,
+    orgId,
+    idempotencyKey,
+    body: input,
+  });
+}

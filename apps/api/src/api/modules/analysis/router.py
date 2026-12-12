@@ -6,15 +6,17 @@ import json
 import posixpath
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from api.db import get_db
+from api.db import get_db, new_id, utcnow
 from api.modules.analysis.models import AssetAnalysis
 from api.modules.analysis.schemas import (
     AnalyzeAssetRequest,
     AnalyzeAssetResponse,
     AssetAnalysisOut,
+    RepairAssetRequest,
+    RepairAssetResponse,
 )
 from api.modules.assets.models import Asset, AssetStatus, AssetVersion
 from api.modules.assets.router import TaskDispatcher, get_task_dispatcher
@@ -24,6 +26,7 @@ from api.modules.jobs.audit import record_audit_event, record_usage_event
 from api.modules.jobs.pubsub import JobEventBroker, get_job_event_broker
 from api.modules.jobs.service import create_job
 from meshcore.analysis import ANALYSIS_PIPELINE_VERSION
+from meshcore.repair import REPAIR_OPERATIONS
 
 router = APIRouter(tags=["analysis"])
 
@@ -203,6 +206,161 @@ def trigger_asset_analysis(
         job_id=job.id,
         status=job.state,
         analysis=None,
+    )
+
+
+@router.post(
+    "/assets/{asset_id}:repair",
+    response_model=RepairAssetResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def trigger_asset_repair(
+    asset_id: str,
+    payload: RepairAssetRequest | None = None,
+    principal: CurrentPrincipal = Depends(_require_editor),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+    broker: JobEventBroker = Depends(get_job_event_broker),
+    dispatcher: TaskDispatcher = Depends(get_task_dispatcher),
+) -> RepairAssetResponse:
+    """Enqueue reversible mesh repair job creating a new immutable AssetVersion (P2-07)."""
+    req = payload or RepairAssetRequest()
+    asset, source_version = _resolve_org_asset_and_version(
+        db,
+        org_id=principal.org_id,
+        asset_id=asset_id,
+        version_id=req.version_id,
+    )
+
+    if source_version.status != AssetStatus.READY.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Asset version is in status '{source_version.status}' and cannot be repaired."
+            ),
+        )
+
+    raw_ops = REPAIR_OPERATIONS if req.operations is None else req.operations
+    operations = [str(op) for op in raw_ops]
+    source_dir = posixpath.dirname(source_version.storage_key)
+    source_canonical_npz_key = f"{source_dir}/canonical.npz"
+    source_canonical_json_key = f"{source_dir}/canonical.json"
+
+    job_inputs = {
+        "asset_id": asset.id,
+        "source_version_id": source_version.id,
+        "source_canonical_npz_key": source_canonical_npz_key,
+        "source_canonical_json_key": source_canonical_json_key,
+        "operations": operations,
+        "max_hole_edges": req.max_hole_edges,
+        "min_component_face_ratio": req.min_component_face_ratio,
+    }
+    job, created = create_job(
+        db,
+        org_id=principal.org_id,
+        created_by=principal.user_id,
+        job_type="repair",
+        input_refs=job_inputs,
+        idempotency_key=idempotency_key,
+        pipeline_version=ANALYSIS_PIPELINE_VERSION,
+        broker=broker,
+    )
+
+    if not created:
+        out_refs = json.loads(job.output_refs_json)
+        return RepairAssetResponse(
+            job_id=job.id,
+            status=job.state,
+            source_version_id=source_version.id,
+            target_version_id=str(out_refs["target_version_id"]),
+            target_version_number=int(out_refs["target_version_number"]),
+            operations=operations,
+        )
+
+    max_ver = db.scalar(
+        select(func.max(AssetVersion.version_number)).where(AssetVersion.asset_id == asset.id)
+    )
+    target_version_number = int(max_ver or 0) + 1
+    target_prefix = f"{asset.org_id}/{asset.project_id}/{asset.id}/v{target_version_number}"
+    now = utcnow()
+    target_version = AssetVersion(
+        id=new_id(),
+        org_id=principal.org_id,
+        asset_id=asset.id,
+        version_number=target_version_number,
+        status=AssetStatus.REPAIRING.value,
+        declared_format=source_version.declared_format,
+        detected_format=source_version.detected_format,
+        original_filename=source_version.original_filename,
+        content_type="application/octet-stream",
+        size_bytes=0,
+        sha256=None,
+        storage_key=f"{target_prefix}/canonical.npz",
+        scan_status="clean",
+        created_by=principal.user_id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(target_version)
+    db.flush()
+
+    job.output_refs_json = json.dumps(
+        {
+            "target_version_id": target_version.id,
+            "target_version_number": target_version_number,
+            "target_prefix": target_prefix,
+        },
+        sort_keys=True,
+    )
+    task_id = dispatcher.dispatch(
+        "cpu_worker.tasks.repair_asset",
+        kwargs={
+            "job_id": job.id,
+            "asset_id": asset.id,
+            "source_version_id": source_version.id,
+            "target_version_id": target_version.id,
+            "source_canonical_npz_key": source_canonical_npz_key,
+            "source_canonical_json_key": source_canonical_json_key,
+            "target_prefix": target_prefix,
+            "operations": operations,
+            "max_hole_edges": req.max_hole_edges,
+            "min_component_face_ratio": req.min_component_face_ratio,
+        },
+        queue="cpu",
+    )
+    job.celery_task_id = task_id
+    record_audit_event(
+        db,
+        org_id=principal.org_id,
+        actor_user_id=principal.user_id,
+        action="asset.repair_requested",
+        resource_type="asset_version",
+        resource_id=target_version.id,
+        metadata={
+            "job_id": job.id,
+            "source_version_id": source_version.id,
+            "target_version_number": target_version_number,
+            "operations": operations,
+        },
+    )
+    record_usage_event(
+        db,
+        org_id=principal.org_id,
+        metric="repair_requested",
+        quantity=1,
+        resource_id=target_version.id,
+        metadata={"asset_id": asset.id, "job_id": job.id},
+    )
+    db.commit()
+    db.refresh(job)
+
+    return RepairAssetResponse(
+        job_id=job.id,
+        status=job.state,
+        source_version_id=source_version.id,
+        target_version_id=target_version.id,
+        target_version_number=target_version_number,
+        operations=operations,
     )
 
 

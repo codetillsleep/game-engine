@@ -25,6 +25,7 @@ interface ViewportToolbarProps {
   onToggleTurntable: () => void;
   onAutoFrame: () => void;
   onResetDemo: () => void;
+  onLoadDefectDemo: () => void;
   onRunStressTest: () => void;
   onFileSelected: (file: File) => void;
 }
@@ -42,6 +43,7 @@ export function ViewportToolbar({
   onToggleTurntable,
   onAutoFrame,
   onResetDemo,
+  onLoadDefectDemo,
   onRunStressTest,
   onFileSelected,
 }: ViewportToolbarProps) {
@@ -164,6 +166,14 @@ export function ViewportToolbar({
           className="rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
         >
           Demo Humanoid
+        </button>
+
+        <button
+          type="button"
+          onClick={onLoadDefectDemo}
+          className="rounded-md border border-rose-700/70 bg-rose-950/40 px-2.5 py-1 text-xs text-rose-200 hover:bg-rose-900/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+        >
+          Defect Demo
         </button>
 
         <button

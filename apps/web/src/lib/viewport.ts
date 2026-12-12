@@ -10,10 +10,26 @@ export type ShadingMode =
 
 export type LodTier = "full" | "preview" | "decimated";
 
+export type RepairOpName =
+  | "merge_duplicates"
+  | "drop_degenerate"
+  | "split_non_manifold"
+  | "drop_loose_parts"
+  | "fill_small_holes"
+  | "fix_winding";
+
 export interface ViewportIssue {
   code: string;
   severity: "error" | "warn" | "info";
   message: string;
+  count?: number;
+  repairOp?: RepairOpName | null;
+  highlightPoints?: number[];
+}
+
+export interface RigReadinessSummary {
+  score: number;
+  grade: "ready" | "needs_repair" | "blocked";
 }
 
 export interface MeshStats {
@@ -30,6 +46,7 @@ export interface MeshStats {
   hasVertexColors: boolean;
   hasSkeleton: boolean;
   issues: ViewportIssue[];
+  rigReadiness: RigReadinessSummary;
 }
 
 export interface CameraFraming {
@@ -108,6 +125,27 @@ export function computeAutoFrameCamera(
   };
 }
 
+const TOPOLOGY_CHECK_FACE_LIMIT = 100_000;
+const MAX_HIGHLIGHT_FLOATS = 300 * 3;
+
+function pushWorldPoint(
+  out: number[],
+  geomPos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  idx: number,
+  worldMatrix: THREE.Matrix4,
+  tmp: THREE.Vector3,
+): void {
+  if (out.length >= MAX_HIGHLIGHT_FLOATS) {
+    return;
+  }
+  tmp.set(geomPos.getX(idx), geomPos.getY(idx), geomPos.getZ(idx)).applyMatrix4(worldMatrix);
+  out.push(tmp.x, tmp.y, tmp.z);
+}
+
+function posKey(x: number, y: number, z: number, scale = 1e4): string {
+  return `${Math.round(x * scale)},${Math.round(y * scale)},${Math.round(z * scale)}`;
+}
+
 export function inspectThreeObject(
   root: THREE.Object3D,
   meta: { format: string; fileSizeBytes: number | null },
@@ -121,6 +159,8 @@ export function inspectThreeObject(
   let hasUVs = false;
   let hasVertexColors = false;
   let hasSkeleton = false;
+
+  const meshes: THREE.Mesh[] = [];
 
   root.traverse((obj) => {
     if (obj instanceof THREE.SkinnedMesh || obj instanceof THREE.Bone) {
@@ -137,6 +177,7 @@ export function inspectThreeObject(
     if (!pos) {
       return;
     }
+    meshes.push(obj);
     meshCount += 1;
     vertexCount += pos.count;
     const index = geom.getIndex();
@@ -171,25 +212,255 @@ export function inspectThreeObject(
     Math.max(0, box.max.z - box.min.z),
   ];
 
+  // Lightweight client-side defect scan when within interactive triangle limit.
+  let degenerateFaces = 0;
+  let nonManifoldEdges = 0;
+  let boundaryEdges = 0;
+  let duplicateVerts = 0;
+  let looseShells = 0;
+
+  const degenPoints: number[] = [];
+  const nmPoints: number[] = [];
+  const boundaryPoints: number[] = [];
+  const dupPoints: number[] = [];
+  const loosePoints: number[] = [];
+
+  if (triangleCount > 0 && triangleCount <= TOPOLOGY_CHECK_FACE_LIMIT) {
+    const tmpA = new THREE.Vector3();
+    const tmpB = new THREE.Vector3();
+    const tmpC = new THREE.Vector3();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    const cross = new THREE.Vector3();
+
+    for (const meshObj of meshes) {
+      const geom = meshObj.geometry as THREE.BufferGeometry;
+      const pos = geom.getAttribute("position");
+      const uvAttr = geom.getAttribute("uv");
+      const index = geom.getIndex();
+      if (!pos) continue;
+
+      const triLen = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+      const getIdx = (t: number, corner: number): number =>
+        index ? index.getX(t * 3 + corner) : t * 3 + corner;
+
+      // Coincident vertex key -> canonical integer ID per mesh.
+      const posKeyToCanon = new Map<string, number>();
+      const vertToCanon = new Int32Array(pos.count);
+      const seenPosNorm = new Set<string>();
+      for (let vi = 0; vi < pos.count; vi += 1) {
+        const x = pos.getX(vi);
+        const y = pos.getY(vi);
+        const z = pos.getZ(vi);
+        const pk = posKey(x, y, z);
+        let cid = posKeyToCanon.get(pk);
+        if (cid === undefined) {
+          cid = posKeyToCanon.size;
+          posKeyToCanon.set(pk, cid);
+        }
+        vertToCanon[vi] = cid;
+
+        if (!uvAttr) {
+          if (seenPosNorm.has(pk)) {
+            duplicateVerts += 1;
+            pushWorldPoint(dupPoints, pos, vi, meshObj.matrixWorld, tmpA);
+          } else {
+            seenPosNorm.add(pk);
+          }
+        }
+      }
+
+      const edgeCounts = new Map<string, { count: number; ua: number; ub: number }>();
+      const canonTriAdj = new Map<number, number[]>();
+
+      for (let t = 0; t < triLen; t += 1) {
+        const ia = getIdx(t, 0);
+        const ib = getIdx(t, 1);
+        const ic = getIdx(t, 2);
+        const ca = vertToCanon[ia] ?? 0;
+        const cb = vertToCanon[ib] ?? 0;
+        const cc = vertToCanon[ic] ?? 0;
+
+        tmpA.set(pos.getX(ia), pos.getY(ia), pos.getZ(ia));
+        tmpB.set(pos.getX(ib), pos.getY(ib), pos.getZ(ib));
+        tmpC.set(pos.getX(ic), pos.getY(ic), pos.getZ(ic));
+        e1.subVectors(tmpB, tmpA);
+        e2.subVectors(tmpC, tmpA);
+        cross.crossVectors(e1, e2);
+        const area = 0.5 * cross.length();
+
+        if (ca === cb || cb === cc || ca === cc || area <= 1e-10) {
+          degenerateFaces += 1;
+          pushWorldPoint(degenPoints, pos, ia, meshObj.matrixWorld, tmpA);
+          continue;
+        }
+
+        const pairs: Array<[number, number, number, number]> = [
+          [ca, cb, ia, ib],
+          [cb, cc, ib, ic],
+          [cc, ca, ic, ia],
+        ];
+        for (const [u, v, rawU, rawV] of pairs) {
+          const ek = u < v ? `${u}:${v}` : `${v}:${u}`;
+          const rec = edgeCounts.get(ek);
+          if (rec) {
+            rec.count += 1;
+          } else {
+            edgeCounts.set(ek, { count: 1, ua: rawU, ub: rawV });
+          }
+        }
+
+        for (const c of [ca, cb, cc]) {
+          let list = canonTriAdj.get(c);
+          if (!list) {
+            list = [];
+            canonTriAdj.set(c, list);
+          }
+          list.push(t);
+        }
+      }
+
+      for (const rec of edgeCounts.values()) {
+        if (rec.count === 1) {
+          boundaryEdges += 1;
+          pushWorldPoint(boundaryPoints, pos, rec.ua, meshObj.matrixWorld, tmpA);
+          pushWorldPoint(boundaryPoints, pos, rec.ub, meshObj.matrixWorld, tmpA);
+        } else if (rec.count > 2) {
+          nonManifoldEdges += 1;
+          pushWorldPoint(nmPoints, pos, rec.ua, meshObj.matrixWorld, tmpA);
+          pushWorldPoint(nmPoints, pos, rec.ub, meshObj.matrixWorld, tmpA);
+        }
+      }
+
+      // Single-mesh disconnected shell check
+      const triComp = new Int32Array(triLen).fill(-1);
+      const compCounts: number[] = [];
+      for (let start = 0; start < triLen; start += 1) {
+        if (triComp[start] !== -1) continue;
+        const cid = compCounts.length;
+        let size = 0;
+        const queue: number[] = [start];
+        triComp[start] = cid;
+        while (queue.length > 0) {
+          const curr = queue.pop() as number;
+          size += 1;
+          const ca = vertToCanon[getIdx(curr, 0)] ?? 0;
+          const cb = vertToCanon[getIdx(curr, 1)] ?? 0;
+          const cc = vertToCanon[getIdx(curr, 2)] ?? 0;
+          for (const cv of [ca, cb, cc]) {
+            const adjTris = canonTriAdj.get(cv) ?? [];
+            for (const nxt of adjTris) {
+              if (triComp[nxt] === -1) {
+                triComp[nxt] = cid;
+                queue.push(nxt);
+              }
+            }
+          }
+        }
+        compCounts.push(size);
+      }
+
+      if (compCounts.length > 1) {
+        looseShells += compCounts.length - 1;
+        let mainComp = 0;
+        for (let ci = 1; ci < compCounts.length; ci += 1) {
+          if ((compCounts[ci] ?? 0) > (compCounts[mainComp] ?? 0)) {
+            mainComp = ci;
+          }
+        }
+        for (let t = 0; t < triLen; t += 1) {
+          if (triComp[t] !== mainComp && triComp[t] !== -1) {
+            pushWorldPoint(loosePoints, pos, getIdx(t, 0), meshObj.matrixWorld, tmpA);
+          }
+        }
+      }
+    }
+  }
+
   const issues: ViewportIssue[] = [];
+  let deductions = 0;
+
   if (meshCount === 0 || triangleCount === 0) {
     issues.push({
       code: "EMPTY_GEOMETRY",
       severity: "error",
+      count: 1,
+      repairOp: null,
       message: "No renderable triangle geometry detected.",
     });
+    deductions += 100;
+  }
+  if (nonManifoldEdges > 0) {
+    issues.push({
+      code: "NON_MANIFOLD_EDGES",
+      severity: "error",
+      count: nonManifoldEdges,
+      repairOp: "split_non_manifold",
+      highlightPoints: nmPoints,
+      message: `${nonManifoldEdges} non-manifold edge(s) shared by >2 triangles.`,
+    });
+    deductions += 25;
+  }
+  if (degenerateFaces > 0) {
+    issues.push({
+      code: "DEGENERATE_FACES",
+      severity: "error",
+      count: degenerateFaces,
+      repairOp: "drop_degenerate",
+      highlightPoints: degenPoints,
+      message: `${degenerateFaces} zero-area or degenerate triangle(s) detected.`,
+    });
+    deductions += 15;
   }
   if (meshCount > 0 && !hasNormals) {
     issues.push({
       code: "MISSING_NORMALS",
       severity: "warn",
+      count: 1,
+      repairOp: "fix_winding",
       message: "Mesh lacks explicit vertex normals; studio shading may look faceted.",
     });
+    deductions += 5;
+  }
+  if (boundaryEdges > 0) {
+    issues.push({
+      code: "OPEN_BOUNDARIES",
+      severity: "warn",
+      count: boundaryEdges,
+      repairOp: "fill_small_holes",
+      highlightPoints: boundaryPoints,
+      message: `${boundaryEdges} open boundary edge(s) detected.`,
+    });
+    deductions += 10;
+  }
+  if (duplicateVerts > 0) {
+    issues.push({
+      code: "DUPLICATE_VERTICES",
+      severity: "warn",
+      count: duplicateVerts,
+      repairOp: "merge_duplicates",
+      highlightPoints: dupPoints,
+      message: `${duplicateVerts} coincident duplicate vertex/vertices detected.`,
+    });
+    deductions += 10;
+  }
+  if (looseShells > 0) {
+    issues.push({
+      code: "LOOSE_PARTS",
+      severity: "warn",
+      count: looseShells,
+      repairOp: "drop_loose_parts",
+      highlightPoints: loosePoints,
+      message: `${looseShells} disconnected loose shell(s) detected inside geometry.`,
+    });
+    deductions += 10;
   }
   if (meshCount > 0 && !hasUVs) {
     issues.push({
       code: "MISSING_UV",
       severity: "info",
+      count: 1,
+      repairOp: null,
       message: "No UV coordinates found; UV Checker mode will appear uniform.",
     });
   }
@@ -197,6 +468,8 @@ export function inspectThreeObject(
     issues.push({
       code: "MISSING_VERTEX_COLORS",
       severity: "info",
+      count: 1,
+      repairOp: null,
       message: "No vertex color attribute present.",
     });
   }
@@ -204,6 +477,8 @@ export function inspectThreeObject(
     issues.push({
       code: "HIGH_POLY_LOD",
       severity: "warn",
+      count: triangleCount,
+      repairOp: null,
       message: `Mesh has ${triangleCount.toLocaleString()} triangles (>1M); adaptive LOD enabled.`,
     });
   }
@@ -211,9 +486,20 @@ export function inspectThreeObject(
     issues.push({
       code: "EXISTING_SKELETON",
       severity: "info",
-      message: "Existing skeleton detected (read-only in Phase 1).",
+      count: 1,
+      repairOp: null,
+      message: "Existing skeleton detected (read-only).",
     });
   }
+
+  const score = Math.max(0, Math.min(100, 100 - deductions));
+  const hasError = issues.some((i) => i.severity === "error");
+  const grade: RigReadinessSummary["grade"] =
+    score < 50 || (hasError && score < 70)
+      ? "blocked"
+      : score < 85 || hasError
+        ? "needs_repair"
+        : "ready";
 
   return {
     vertexCount,
@@ -229,6 +515,7 @@ export function inspectThreeObject(
     hasVertexColors,
     hasSkeleton,
     issues,
+    rigReadiness: { score, grade },
   };
 }
 
@@ -422,6 +709,354 @@ export function createStressTestMesh(targetTriangles = 1_000_000): THREE.Mesh {
   mesh.name = "StressTest_1M";
   mesh.position.set(0, 0.85, 0);
   return mesh;
+}
+
+export function createDefectiveDemoMesh(): THREE.Mesh {
+  // Cube base with 1 missing top face (open boundary), 1 duplicate vertex,
+  // 1 degenerate triangle, and 1 disconnected floating triangle shard.
+  const positions = new Float32Array([
+    // Cube 0..7 centered around y = 0.8
+    -0.35, 0.45, -0.35, // 0
+    0.35, 0.45, -0.35,  // 1
+    0.35, 1.15, -0.35,  // 2
+    -0.35, 1.15, -0.35, // 3
+    -0.35, 0.45, 0.35,  // 4
+    0.35, 0.45, 0.35,   // 5
+    0.35, 1.15, 0.35,   // 6
+    -0.35, 1.15, 0.35,  // 7
+    // Coincident duplicate of vertex 4 (idx 8)
+    -0.35, 0.45, 0.35,  // 8
+    // Loose disconnected floating shard (idx 9, 10, 11)
+    0.82, 1.32, 0.0,    // 9
+    0.94, 1.32, 0.0,    // 10
+    0.88, 1.44, 0.08,   // 11
+  ]);
+  const indices = new Uint32Array([
+    // Bottom (y=0.45)
+    0, 1, 5, 0, 5, 4,
+    // Front (z=0.35) using duplicate vertex 8 cleanly
+    8, 5, 6, 8, 6, 7,
+    // Back (z=-0.35)
+    1, 0, 3, 1, 3, 2,
+    // Left (x=-0.35)
+    0, 4, 7, 0, 7, 3,
+    // Right (x=0.35)
+    5, 1, 2, 5, 2, 6,
+    // NOTE: Top face (3, 7, 6, 2) intentionally left open as boundary loop
+    // Degenerate zero-area triangle (collinear on vertex 0-1-0)
+    0, 1, 0,
+    // Loose floating shard
+    9, 10, 11,
+  ]);
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  geom.computeVertexNormals();
+  addVertexColorsToGeometry(geom, [0.85, 0.62, 0.42, 1]);
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xd99b66,
+    roughness: 0.55,
+    metalness: 0.1,
+  });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.name = "DefectiveDemoMesh";
+  return mesh;
+}
+
+export function cloneThreeObject(obj: THREE.Object3D): THREE.Object3D {
+  const cloned = obj.clone(true);
+  cloned.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      child.geometry = child.geometry.clone();
+      if (Array.isArray(child.material)) {
+        child.material = child.material.map((m) => m.clone());
+      } else if (child.material) {
+        child.material = child.material.clone();
+      }
+    }
+  });
+  return cloned;
+}
+
+function repairBufferGeometry(
+  geom: THREE.BufferGeometry,
+  ops: Set<RepairOpName>,
+  changes: string[],
+): THREE.BufferGeometry {
+  const posAttr = geom.getAttribute("position");
+  if (!posAttr) return geom;
+
+  let verts: Array<[number, number, number]> = [];
+  for (let i = 0; i < posAttr.count; i += 1) {
+    verts.push([posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)]);
+  }
+
+  const indexAttr = geom.getIndex();
+  const rawTriCount = indexAttr
+    ? Math.floor(indexAttr.count / 3)
+    : Math.floor(posAttr.count / 3);
+  let tris: Array<[number, number, number]> = [];
+  for (let t = 0; t < rawTriCount; t += 1) {
+    const a = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+    const b = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+    const c = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+    tris.push([a, b, c]);
+  }
+
+  if (ops.has("merge_duplicates")) {
+    const keyMap = new Map<string, number>();
+    const remap = new Int32Array(verts.length);
+    const welded: Array<[number, number, number]> = [];
+    for (let i = 0; i < verts.length; i += 1) {
+      const v = verts[i] as [number, number, number];
+      const key = posKey(v[0], v[1], v[2], 1e4);
+      let mapped = keyMap.get(key);
+      if (mapped === undefined) {
+        mapped = welded.length;
+        keyMap.set(key, mapped);
+        welded.push(v);
+      }
+      remap[i] = mapped;
+    }
+    const mergedCount = verts.length - welded.length;
+    if (mergedCount > 0) {
+      verts = welded;
+      tris = tris.map(([a, b, c]) => [remap[a] ?? 0, remap[b] ?? 0, remap[c] ?? 0]);
+      changes.push(`Merged ${mergedCount} duplicate vertex/vertices.`);
+    }
+  }
+
+  if (ops.has("drop_degenerate")) {
+    const before = tris.length;
+    tris = tris.filter(([a, b, c]) => {
+      if (a === b || b === c || a === c) return false;
+      const va = verts[a] as [number, number, number];
+      const vb = verts[b] as [number, number, number];
+      const vc = verts[c] as [number, number, number];
+      const abx = vb[0] - va[0];
+      const aby = vb[1] - va[1];
+      const abz = vb[2] - va[2];
+      const acx = vc[0] - va[0];
+      const acy = vc[1] - va[1];
+      const acz = vc[2] - va[2];
+      const cx = aby * acz - abz * acy;
+      const cy = abz * acx - abx * acz;
+      const cz = abx * acy - aby * acx;
+      return 0.5 * Math.hypot(cx, cy, cz) > 1e-10;
+    });
+    const dropped = before - tris.length;
+    if (dropped > 0) {
+      changes.push(`Dropped ${dropped} degenerate triangle(s).`);
+    }
+  }
+
+  if (ops.has("drop_loose_parts") && tris.length > 0) {
+    const vToTris = new Map<string, number[]>();
+    for (let ti = 0; ti < tris.length; ti += 1) {
+      const tri = tris[ti] as [number, number, number];
+      for (const vi of tri) {
+        const v = verts[vi] as [number, number, number];
+        const k = posKey(v[0], v[1], v[2], 1e4);
+        const list = vToTris.get(k);
+        if (list) list.push(ti);
+        else vToTris.set(k, [ti]);
+      }
+    }
+    const comp = new Int32Array(tris.length).fill(-1);
+    const comps: number[][] = [];
+    for (let s = 0; s < tris.length; s += 1) {
+      if (comp[s] !== -1) continue;
+      const cid = comps.length;
+      const members: number[] = [];
+      const queue = [s];
+      comp[s] = cid;
+      while (queue.length > 0) {
+        const curr = queue.pop() as number;
+        members.push(curr);
+        const tri = tris[curr] as [number, number, number];
+        for (const vi of tri) {
+          const v = verts[vi] as [number, number, number];
+          const nbrs = vToTris.get(posKey(v[0], v[1], v[2], 1e4)) ?? [];
+          for (const nxt of nbrs) {
+            if (comp[nxt] === -1) {
+              comp[nxt] = cid;
+              queue.push(nxt);
+            }
+          }
+        }
+      }
+      comps.push(members);
+    }
+    if (comps.length > 1) {
+      let bestIdx = 0;
+      for (let i = 1; i < comps.length; i += 1) {
+        if ((comps[i]?.length ?? 0) > (comps[bestIdx]?.length ?? 0)) {
+          bestIdx = i;
+        }
+      }
+      const keepSet = new Set(comps[bestIdx] ?? []);
+      const droppedTris = tris.length - keepSet.size;
+      tris = tris.filter((_tri, idx) => keepSet.has(idx));
+      changes.push(`Removed ${comps.length - 1} loose part shell(s) (${droppedTris} tris).`);
+    }
+  }
+
+  if (ops.has("fill_small_holes") && tris.length > 0) {
+    // Weld spatially when detecting boundary edges, then trace loops up to 16 edges.
+    const posToCanon = new Map<string, number>();
+    const canonVerts: Array<[number, number, number]> = [];
+    const oldToCanon = verts.map((v) => {
+      const k = posKey(v[0], v[1], v[2], 1e4);
+      let cid = posToCanon.get(k);
+      if (cid === undefined) {
+        cid = canonVerts.length;
+        posToCanon.set(k, cid);
+        canonVerts.push(v);
+      }
+      return cid;
+    });
+
+    const edgeDirs = new Map<string, Array<[number, number]>>();
+    for (const [a, b, c] of tris) {
+      const ca = oldToCanon[a] ?? 0;
+      const cb = oldToCanon[b] ?? 0;
+      const cc = oldToCanon[c] ?? 0;
+      for (const [u, v] of [
+        [ca, cb],
+        [cb, cc],
+        [cc, ca],
+      ] as Array<[number, number]>) {
+        if (u === v) continue;
+        const ek = u < v ? `${u}:${v}` : `${v}:${u}`;
+        const list = edgeDirs.get(ek);
+        if (list) list.push([u, v]);
+        else edgeDirs.set(ek, [[u, v]]);
+      }
+    }
+
+    const boundaryEdges: Array<[number, number]> = [];
+    const outgoing = new Map<number, number[]>();
+    for (const list of edgeDirs.values()) {
+      if (list.length === 1) {
+        const [u, v] = list[0] as [number, number];
+        const edgeIdx = boundaryEdges.length;
+        boundaryEdges.push([u, v]);
+        const out = outgoing.get(u);
+        if (out) out.push(edgeIdx);
+        else outgoing.set(u, [edgeIdx]);
+      }
+    }
+
+    const used = new Array<boolean>(boundaryEdges.length).fill(false);
+    let filled = 0;
+    for (let si = 0; si < boundaryEdges.length; si += 1) {
+      if (used[si]) continue;
+      used[si] = true;
+      const [su, firstV] = boundaryEdges[si] as [number, number];
+      const loop: number[] = [su];
+      let currV = firstV;
+      while (currV !== su) {
+        loop.push(currV);
+        const candidates = outgoing.get(currV) ?? [];
+        const nextIdx = candidates.find((idx) => !used[idx]);
+        if (nextIdx === undefined) break;
+        used[nextIdx] = true;
+        currV = (boundaryEdges[nextIdx] as [number, number])[1];
+      }
+      if (currV === su && loop.length >= 3 && loop.length <= 16) {
+        if (loop.length === 3) {
+          verts = canonVerts;
+          tris = tris.map(([a, b, c]) => [
+            oldToCanon[a] ?? 0,
+            oldToCanon[b] ?? 0,
+            oldToCanon[c] ?? 0,
+          ]);
+          tris.push([loop[1] as number, loop[0] as number, loop[2] as number]);
+        } else {
+          // Ensure canon indices map back cleanly when vertices were un-welded.
+          const base = verts.length;
+          const cx =
+            loop.reduce((acc, ci) => acc + (canonVerts[ci]?.[0] ?? 0), 0) / loop.length;
+          const cy =
+            loop.reduce((acc, ci) => acc + (canonVerts[ci]?.[1] ?? 0), 0) / loop.length;
+          const cz =
+            loop.reduce((acc, ci) => acc + (canonVerts[ci]?.[2] ?? 0), 0) / loop.length;
+          verts.push([cx, cy, cz]);
+          const loopOrigIdx = loop.map((ci) => {
+            const p = canonVerts[ci] as [number, number, number];
+            const vi = verts.length;
+            verts.push(p);
+            return vi;
+          });
+          for (let li = 0; li < loopOrigIdx.length; li += 1) {
+            const u = loopOrigIdx[li] as number;
+            const v = loopOrigIdx[(li + 1) % loopOrigIdx.length] as number;
+            tris.push([base, v, u]);
+          }
+        }
+        filled += 1;
+      }
+    }
+    if (filled > 0) {
+      changes.push(`Filled ${filled} small open boundary loop(s).`);
+    }
+  }
+
+  // Compact unreferenced vertices cleanly.
+  const usedMap = new Map<number, number>();
+  const finalVerts: Array<[number, number, number]> = [];
+  const finalTris: number[] = [];
+  for (const [a, b, c] of tris) {
+    for (const oldIdx of [a, b, c]) {
+      let mapped = usedMap.get(oldIdx);
+      if (mapped === undefined) {
+        mapped = finalVerts.length;
+        usedMap.set(oldIdx, mapped);
+        finalVerts.push(verts[oldIdx] ?? [0, 0, 0]);
+      }
+      finalTris.push(mapped);
+    }
+  }
+
+  const outGeom = new THREE.BufferGeometry();
+  const flatPos = new Float32Array(finalVerts.length * 3);
+  for (let i = 0; i < finalVerts.length; i += 1) {
+    const p = finalVerts[i] as [number, number, number];
+    flatPos[i * 3] = p[0];
+    flatPos[i * 3 + 1] = p[1];
+    flatPos[i * 3 + 2] = p[2];
+  }
+  outGeom.setAttribute("position", new THREE.BufferAttribute(flatPos, 3));
+  outGeom.setIndex(finalTris);
+  if (ops.has("fix_winding") || !geom.getAttribute("normal")) {
+    outGeom.computeVertexNormals();
+  }
+  addVertexColorsToGeometry(outGeom, [0.55, 0.78, 0.65, 1]);
+  geom.dispose();
+  return outGeom;
+}
+
+export function applyClientSideRepair(
+  root: THREE.Object3D,
+  operations: RepairOpName[],
+): { repairedRoot: THREE.Object3D; changes: string[] } {
+  const repairedRoot = cloneThreeObject(root);
+  const ops = new Set<RepairOpName>(operations);
+  const changes: string[] = [];
+
+  repairedRoot.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.geometry instanceof THREE.BufferGeometry) {
+      child.geometry = repairBufferGeometry(child.geometry, ops, changes);
+    }
+  });
+
+  if (ops.has("fix_winding") && changes.length === 0) {
+    changes.push("Recomputed vertex normals.");
+  }
+
+  return { repairedRoot, changes };
 }
 
 export function formatBytes(bytes: number | null): string {

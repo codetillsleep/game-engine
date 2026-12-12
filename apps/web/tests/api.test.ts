@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildProjectsQuery, createProject, ProblemError } from "../src/lib/api";
+import { buildProjectsQuery, createProject, ProblemError, triggerAssetRepair } from "../src/lib/api";
 
 describe("buildProjectsQuery", () => {
   it("defaults to updated_at_desc and 24 items per page", () => {
@@ -54,5 +54,34 @@ describe("api client error and idempotency handling", () => {
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect((init.headers as Record<string, string>)["Idempotency-Key"]).toBe("idem-123");
     expect((init.headers as Record<string, string>)["X-Org-Id"]).toBe("org-1");
+  });
+
+  it("posts selected repair operations to /assets/{id}:repair with Idempotency-Key", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          job_id: "job-1",
+          status: "queued",
+          source_version_id: "v1",
+          target_version_id: "v2",
+          target_version_number: 2,
+          operations: ["drop_degenerate", "fix_winding"],
+        }),
+        { status: 202, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await triggerAssetRepair(
+      "tok",
+      "org-1",
+      "asset-9",
+      { operations: ["drop_degenerate", "fix_winding"] },
+      "rep-idem-9",
+    );
+    expect(res.target_version_number).toBe(2);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/assets/asset-9:repair");
+    expect((init.headers as Record<string, string>)["Idempotency-Key"]).toBe("rep-idem-9");
   });
 });

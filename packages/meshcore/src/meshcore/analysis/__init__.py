@@ -19,15 +19,30 @@ from meshcore.analysis.topology import (
     analyze_topology,
     build_topology_adjacency,
 )
+from meshcore.analysis.validation import (
+    RUBRIC_VERSION,
+    MeshIssue,
+    ReadinessGrade,
+    RigReadinessScore,
+    ScoreDeduction,
+    Severity,
+    validate_mesh_analysis,
+)
 
 __all__ = [
     "ANALYSIS_PIPELINE_VERSION",
     "ANALYSIS_SCHEMA_VERSION",
+    "RUBRIC_VERSION",
     "AnalysisReport",
     "CurvatureDistribution",
     "CurvatureMetrics",
     "GeometryMetrics",
+    "MeshIssue",
+    "ReadinessGrade",
+    "RigReadinessScore",
     "ScalarHistogram",
+    "ScoreDeduction",
+    "Severity",
     "TopologyAdjacency",
     "TopologyMetrics",
     "analyze_curvature",
@@ -35,4 +50,5 @@ __all__ = [
     "analyze_mesh",
     "analyze_topology",
     "build_topology_adjacency",
+    "validate_mesh_analysis",
 ]

@@ -21,6 +21,7 @@ interface SceneContentProps {
   showBbox: boolean;
   turntable: boolean;
   frameTrigger: number;
+  highlightedIssueCodes: Set<string>;
   onFpsSample: (fps: number) => void;
 }
 
@@ -33,6 +34,7 @@ export function SceneContent({
   showBbox,
   turntable,
   frameTrigger,
+  highlightedIssueCodes,
   onFpsSample,
 }: SceneContentProps) {
   const { camera } = useThree();
@@ -170,6 +172,37 @@ export function SceneContent({
     Math.max(stats.dimensions[0], stats.dimensions[1], stats.dimensions[2]) * 0.6,
   );
 
+  const highlightGeometries = useMemo(() => {
+    const errorFloats: number[] = [];
+    const warnFloats: number[] = [];
+    for (const issue of stats.issues) {
+      if (!highlightedIssueCodes.has(issue.code) || !issue.highlightPoints?.length) {
+        continue;
+      }
+      const target = issue.severity === "error" ? errorFloats : warnFloats;
+      for (const v of issue.highlightPoints) {
+        target.push(v);
+      }
+    }
+    const buildGeom = (arr: number[]): THREE.BufferGeometry | null => {
+      if (arr.length === 0) return null;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(arr), 3));
+      return g;
+    };
+    return {
+      errorGeom: buildGeom(errorFloats),
+      warnGeom: buildGeom(warnFloats),
+    };
+  }, [highlightedIssueCodes, stats.issues]);
+
+  useEffect(() => {
+    return () => {
+      highlightGeometries.errorGeom?.dispose();
+      highlightGeometries.warnGeom?.dispose();
+    };
+  }, [highlightGeometries]);
+
   return (
     <>
       <color attach="background" args={["#0b0d12"]} />
@@ -181,6 +214,30 @@ export function SceneContent({
       <group ref={pivotRef}>
         <primitive object={rootObject} />
         {showBbox ? <primitive object={boxHelper} /> : null}
+        {highlightGeometries.errorGeom ? (
+          <points geometry={highlightGeometries.errorGeom} renderOrder={10}>
+            <pointsMaterial
+              color="#ef4444"
+              size={0.05}
+              sizeAttenuation
+              depthTest={false}
+              transparent
+              opacity={0.95}
+            />
+          </points>
+        ) : null}
+        {highlightGeometries.warnGeom ? (
+          <points geometry={highlightGeometries.warnGeom} renderOrder={9}>
+            <pointsMaterial
+              color="#f59e0b"
+              size={0.045}
+              sizeAttenuation
+              depthTest={false}
+              transparent
+              opacity={0.95}
+            />
+          </points>
+        ) : null}
       </group>
 
       {showGrid ? (

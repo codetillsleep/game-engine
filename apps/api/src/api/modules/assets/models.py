@@ -24,6 +24,7 @@ class AssetStatus(StrEnum):
 
     UPLOADING = "uploading"
     SCANNING = "scanning"
+    REPAIRING = "repairing"
     READY = "ready"
     REJECTED = "rejected"
     QUARANTINED = "quarantined"

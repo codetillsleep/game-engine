@@ -1,8 +1,10 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
+  applyClientSideRepair,
   computeAutoFrameCamera,
   createDefaultDemoHumanoidGroup,
+  createDefectiveDemoMesh,
   createStressTestMesh,
   createStudioMatcapDataTexture,
   createUvCheckerDataTexture,
@@ -74,6 +76,31 @@ describe("mesh inspector and procedural shading textures", () => {
     const stress = createStressTestMesh(1_000_500);
     const stressStats = inspectThreeObject(stress, { format: "benchmark", fileSizeBytes: null });
     expect(stressStats.triangleCount).toBeGreaterThanOrEqual(1_000_000);
+  });
+
+  it("detects defects on defective demo mesh and fixes them non-destructively via Auto-fix", () => {
+    const dirty = createDefectiveDemoMesh();
+    const before = inspectThreeObject(dirty, { format: "defect-demo", fileSizeBytes: null });
+    const codes = before.issues.map((i) => i.code);
+    expect(codes).toContain("DEGENERATE_FACES");
+    expect(codes).toContain("OPEN_BOUNDARIES");
+    expect(codes).toContain("LOOSE_PARTS");
+    expect(before.rigReadiness.score).toBeLessThan(85);
+
+    const { repairedRoot, changes } = applyClientSideRepair(dirty, [
+      "merge_duplicates",
+      "drop_degenerate",
+      "drop_loose_parts",
+      "fill_small_holes",
+      "fix_winding",
+    ]);
+    expect(changes.length).toBeGreaterThan(0);
+
+    const after = inspectThreeObject(repairedRoot, { format: "defect-demo", fileSizeBytes: null });
+    expect(after.rigReadiness.score).toBeGreaterThan(before.rigReadiness.score);
+    expect(after.issues.map((i) => i.code)).not.toContain("DEGENERATE_FACES");
+    expect(after.issues.map((i) => i.code)).not.toContain("LOOSE_PARTS");
+    expect(after.issues.map((i) => i.code)).not.toContain("OPEN_BOUNDARIES");
   });
 
   it("generates valid RGBA procedural UV checker and matcap DataTextures", () => {

@@ -11,15 +11,16 @@ from typing import Any
 from meshcore.analysis.curvature import CurvatureMetrics, analyze_curvature
 from meshcore.analysis.geometry import GeometryMetrics, analyze_geometry
 from meshcore.analysis.topology import TopologyMetrics, analyze_topology
+from meshcore.analysis.validation import MeshIssue, RigReadinessScore, validate_mesh_analysis
 from meshcore.canonical import CanonicalMesh, compute_canonical_hash
 
-ANALYSIS_SCHEMA_VERSION = "1.0.0"
-ANALYSIS_PIPELINE_VERSION = "0.1.0"
+ANALYSIS_SCHEMA_VERSION = "1.1.0"
+ANALYSIS_PIPELINE_VERSION = "0.2.0"
 
 
 @dataclass(frozen=True)
 class AnalysisReport:
-    """Versioned geometry, topology, and curvature analysis report for a CanonicalMesh."""
+    """Versioned geometry, topology, curvature, and validation report for a CanonicalMesh."""
 
     schema_version: str
     pipeline_version: str
@@ -29,6 +30,8 @@ class AnalysisReport:
     topology: TopologyMetrics
     geometry: GeometryMetrics
     curvature: CurvatureMetrics
+    issues: list[MeshIssue]
+    rig_readiness: RigReadinessScore
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize AnalysisReport to a JSON-compatible dictionary."""
@@ -41,6 +44,8 @@ class AnalysisReport:
             "topology": self.topology.to_dict(),
             "geometry": self.geometry.to_dict(),
             "curvature": self.curvature.to_dict(),
+            "issues": [issue.to_dict() for issue in self.issues],
+            "rig_readiness": self.rig_readiness.to_dict(),
         }
 
     def to_json(self) -> str:
@@ -50,6 +55,13 @@ class AnalysisReport:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AnalysisReport:
         """Reconstruct AnalysisReport from a parsed JSON dictionary."""
+        issues_raw = data.get("issues", [])
+        readiness_raw = data.get("rig_readiness")
+        rig_readiness = (
+            RigReadinessScore.from_dict(readiness_raw)
+            if isinstance(readiness_raw, dict)
+            else RigReadinessScore(score=100, grade="ready")
+        )
         return cls(
             schema_version=str(data["schema_version"]),
             pipeline_version=str(data["pipeline_version"]),
@@ -59,6 +71,8 @@ class AnalysisReport:
             topology=TopologyMetrics.from_dict(data["topology"]),
             geometry=GeometryMetrics.from_dict(data["geometry"]),
             curvature=CurvatureMetrics.from_dict(data["curvature"]),
+            issues=[MeshIssue.from_dict(item) for item in issues_raw],
+            rig_readiness=rig_readiness,
         )
 
     @classmethod
@@ -81,6 +95,7 @@ def analyze_mesh(
     topology, adjacency = analyze_topology(mesh)
     geometry = analyze_geometry(mesh, is_watertight=topology.is_watertight)
     curvature = analyze_curvature(mesh, boundary_vertices=adjacency.boundary_vertices)
+    issues, rig_readiness = validate_mesh_analysis(mesh, topology, adjacency, geometry, curvature)
     elapsed_ms = max(0, (time.perf_counter_ns() - start_ns) // 1_000_000)
 
     return AnalysisReport(
@@ -92,4 +107,6 @@ def analyze_mesh(
         topology=topology,
         geometry=geometry,
         curvature=curvature,
+        issues=issues,
+        rig_readiness=rig_readiness,
     )

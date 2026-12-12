@@ -9,12 +9,16 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { InspectorPanel } from "@/components/viewport/InspectorPanel";
 import { SceneContent } from "@/components/viewport/SceneContent";
 import { ViewportToolbar } from "@/components/viewport/ViewportToolbar";
-import { getAssetDownloadUrl } from "@/lib/api";
+import { getAssetDownloadUrl, triggerAssetRepair } from "@/lib/api";
 import {
+  applyClientSideRepair,
+  cloneThreeObject,
   createDefaultDemoHumanoidGroup,
+  createDefectiveDemoMesh,
   createStressTestMesh,
   inspectThreeObject,
   type MeshStats,
+  type RepairOpName,
   selectLodStrategy,
   type ShadingMode,
 } from "@/lib/viewport";
@@ -57,6 +61,25 @@ export function ViewportWorkspace() {
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [originalSnapshot, setOriginalSnapshot] = useState<{
+    obj: THREE.Object3D;
+    title: string;
+    meta: { format: string; fileSizeBytes: number | null };
+  } | null>(null);
+  const [highlightedIssueCodes, setHighlightedIssueCodes] = useState<Set<string>>(() => new Set());
+  const [selectedRepairOps, setSelectedRepairOps] = useState<Set<RepairOpName>>(
+    () =>
+      new Set<RepairOpName>([
+        "merge_duplicates",
+        "drop_degenerate",
+        "split_non_manifold",
+        "drop_loose_parts",
+        "fill_small_holes",
+        "fix_winding",
+      ]),
+  );
+  const [repairBusy, setRepairBusy] = useState(false);
+  const [repairBanner, setRepairBanner] = useState<string | null>(null);
 
   const stats: MeshStats = useMemo(
     () => inspectThreeObject(rootObject, meta),
@@ -72,11 +95,36 @@ export function ViewportWorkspace() {
       nextObject: THREE.Object3D,
       nextTitle: string,
       nextMeta: { format: string; fileSizeBytes: number | null },
+      keepOriginalSnapshot = false,
     ) => {
       setRootObject((prev) => {
         disposeObjectResources(prev);
         return nextObject;
       });
+      if (!keepOriginalSnapshot) {
+        setOriginalSnapshot((prevSnap) => {
+          if (prevSnap) {
+            disposeObjectResources(prevSnap.obj);
+          }
+          return null;
+        });
+        setRepairBanner(null);
+      }
+      const inspected = inspectThreeObject(nextObject, nextMeta);
+      setHighlightedIssueCodes(
+        new Set(
+          inspected.issues
+            .filter((i) => i.highlightPoints && i.highlightPoints.length > 0)
+            .map((i) => i.code),
+        ),
+      );
+      setSelectedRepairOps(
+        new Set(
+          inspected.issues
+            .map((i) => i.repairOp)
+            .filter((op): op is RepairOpName => Boolean(op)),
+        ),
+      );
       setAssetTitle(nextTitle);
       setMeta(nextMeta);
       setFrameTrigger((c) => c + 1);
@@ -173,6 +221,70 @@ export function ViewportWorkspace() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const handleToggleIssueHighlight = useCallback((code: string) => {
+    setHighlightedIssueCodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(code)) next.delete(code);
+      else next.add(code);
+      return next;
+    });
+  }, []);
+
+  const handleToggleRepairOp = useCallback((op: RepairOpName) => {
+    setSelectedRepairOps((prev) => {
+      const next = new Set(prev);
+      if (next.has(op)) next.delete(op);
+      else next.add(op);
+      return next;
+    });
+  }, []);
+
+  const handleAutoFix = useCallback(async () => {
+    const ops = Array.from(selectedRepairOps);
+    if (ops.length === 0) return;
+
+    setRepairBusy(true);
+    setLoadError(null);
+    try {
+      const token =
+        typeof window !== "undefined"
+          ? window.sessionStorage.getItem("ai3d_access_token") ?? ""
+          : "";
+      const orgId =
+        typeof window !== "undefined" ? window.sessionStorage.getItem("ai3d_org_id") ?? "" : "";
+
+      let serverMsg: string | null = null;
+      if (assetId && token && orgId) {
+        const res = await triggerAssetRepair(token, orgId, assetId, { operations: ops });
+        serverMsg = `Created v${res.target_version_number} (job ${res.job_id.slice(0, 8)}…) + client preview updated.`;
+      }
+
+      if (!originalSnapshot) {
+        setOriginalSnapshot({
+          obj: cloneThreeObject(rootObject),
+          title: assetTitle,
+          meta,
+        });
+      }
+      const { repairedRoot, changes } = applyClientSideRepair(rootObject, ops);
+      replaceObject(repairedRoot, `${assetTitle} (Repaired)`, meta, true);
+      setRepairBanner(
+        serverMsg ??
+          (changes.length > 0 ? changes.join(" ") : "Mesh normalized (non-destructive copy)."),
+      );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Auto-fix failed.");
+    } finally {
+      setRepairBusy(false);
+    }
+  }, [assetId, assetTitle, meta, originalSnapshot, replaceObject, rootObject, selectedRepairOps]);
+
+  const handleRestoreOriginal = useCallback(() => {
+    if (!originalSnapshot) return;
+    const restored = cloneThreeObject(originalSnapshot.obj);
+    replaceObject(restored, originalSnapshot.title, originalSnapshot.meta);
+  }, [originalSnapshot, replaceObject]);
+
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setDragActive(false);
@@ -206,6 +318,7 @@ export function ViewportWorkspace() {
           showBbox={showBbox}
           turntable={turntable}
           frameTrigger={frameTrigger}
+          highlightedIssueCodes={highlightedIssueCodes}
           onFpsSample={setFps}
         />
       </Canvas>
@@ -248,6 +361,17 @@ export function ViewportWorkspace() {
           fps={fps}
           collapsed={inspectorCollapsed}
           onToggleCollapsed={() => setInspectorCollapsed((v) => !v)}
+          highlightedIssueCodes={highlightedIssueCodes}
+          onToggleIssueHighlight={handleToggleIssueHighlight}
+          selectedRepairOps={selectedRepairOps}
+          onToggleRepairOp={handleToggleRepairOp}
+          onAutoFix={() => {
+            void handleAutoFix();
+          }}
+          repairBusy={repairBusy}
+          canRestoreOriginal={originalSnapshot !== null}
+          onRestoreOriginal={handleRestoreOriginal}
+          repairBanner={repairBanner}
         />
       </div>
 
@@ -268,6 +392,12 @@ export function ViewportWorkspace() {
           onResetDemo={() =>
             replaceObject(createDefaultDemoHumanoidGroup(), "Canonical Demo Humanoid", {
               format: "canonical",
+              fileSizeBytes: null,
+            })
+          }
+          onLoadDefectDemo={() =>
+            replaceObject(createDefectiveDemoMesh(), "Defective Demo Mesh", {
+              format: "defect-demo",
               fileSizeBytes: null,
             })
           }
