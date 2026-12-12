@@ -53,7 +53,7 @@ def build_canonical_transform(
     rot = _UP_ROTATIONS[up_key]
     to_canonical = np.eye(4, dtype=np.float64)
     to_canonical[:3, :3] = scale * rot
-    transform_to_source = np.linalg.inv(to_canonical)
+    transform_to_source = np.asarray(np.linalg.inv(to_canonical), dtype=np.float64)
     return to_canonical, transform_to_source
 
 

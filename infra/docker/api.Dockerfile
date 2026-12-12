@@ -13,7 +13,7 @@ COPY packages/rigcore /app/packages/rigcore
 COPY packages/providers /app/packages/providers
 COPY apps/api /app/apps/api
 
-RUN pip install --upgrade pip && \
+RUN pip install --upgrade pip setuptools && \
     pip install /app/packages/meshcore /app/packages/rigcore /app/packages/providers /app/apps/api && \
     chown -R appuser:appuser /app
 

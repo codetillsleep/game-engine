@@ -32,7 +32,7 @@ WORKDIR /app
 
 COPY workers/blender /app/workers/blender
 
-RUN pip install --upgrade pip && \
+RUN pip install --upgrade pip setuptools && \
     pip install /app/workers/blender && \
     chown -R blender:blender /app
 

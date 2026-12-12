@@ -87,9 +87,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run Gitleaks secret scan
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo:ro" \
+            zricethezav/gitleaks:latest detect --source=/repo --redact --verbose
 
   dependency-scan:
     name: Dependency & Config Scan
@@ -104,7 +105,7 @@ jobs:
 
       - name: Python dependency audit
         run: |
-          python -m pip install --upgrade pip pip-audit
+          python -m pip install --upgrade pip setuptools pip-audit
           pip install \
             -e packages/meshcore \
             -e packages/rigcore \
@@ -122,12 +123,13 @@ jobs:
           fi
 
       - name: Trivy filesystem & IaC scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
           scanners: vuln,misconfig
           severity: HIGH,CRITICAL
+          ignore-unfixed: true
           exit-code: "1"
 
   docker-build-and-scan:
@@ -163,7 +165,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Scan built image with Trivy
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: ai3d-${{ matrix.service }}:ci

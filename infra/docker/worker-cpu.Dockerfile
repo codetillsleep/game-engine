@@ -11,7 +11,7 @@ WORKDIR /app
 COPY packages/meshcore /app/packages/meshcore
 COPY workers/cpu /app/workers/cpu
 
-RUN pip install --upgrade pip && \
+RUN pip install --upgrade pip setuptools && \
     pip install /app/packages/meshcore /app/workers/cpu && \
     chown -R worker:worker /app
 
