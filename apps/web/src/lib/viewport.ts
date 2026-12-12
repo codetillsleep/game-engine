@@ -25,6 +25,11 @@ export interface ViewportIssue {
   count?: number;
   repairOp?: RepairOpName | null;
   highlightPoints?: number[];
+  highlightEdges?: number[];
+  highlightTriangles?: number[];
+  highlightColor?: string;
+  focusCenter?: [number, number, number];
+  focusRadius?: number;
 }
 
 export interface RigReadinessSummary {
@@ -126,7 +131,91 @@ export function computeAutoFrameCamera(
 }
 
 const TOPOLOGY_CHECK_FACE_LIMIT = 100_000;
-const MAX_HIGHLIGHT_FLOATS = 300 * 3;
+const MAX_HIGHLIGHT_POINTS_FLOATS = 2_000 * 3;
+const MAX_HIGHLIGHT_EDGE_FLOATS = 12_000 * 6;
+const MAX_HIGHLIGHT_TRI_FLOATS = 6_000 * 9;
+
+export const ISSUE_COLORS: Record<string, string> = {
+  NON_MANIFOLD_EDGES: "#ff2e63",
+  DEGENERATE_FACES: "#ef4444",
+  OPEN_BOUNDARIES: "#f59e0b",
+  LOOSE_PARTS: "#a855f7",
+  DUPLICATE_VERTICES: "#22d3ee",
+};
+
+export function hasIssueGeometry(issue: ViewportIssue): boolean {
+  return Boolean(
+    (issue.highlightEdges && issue.highlightEdges.length > 0) ||
+      (issue.highlightTriangles && issue.highlightTriangles.length > 0) ||
+      (issue.highlightPoints && issue.highlightPoints.length > 0),
+  );
+}
+
+export function createCircularPointTexture(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return null;
+  }
+  const half = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+  // Crisp white disc with subtle dark outline so points tint cleanly via material color.
+  ctx.beginPath();
+  ctx.arc(half, half, half - 3, 0, Math.PI * 2);
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "rgba(10, 12, 18, 0.85)";
+  ctx.stroke();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function computeFocusBounds(
+  ...coordArrays: number[][]
+): { center: [number, number, number]; radius: number } | undefined {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let found = false;
+
+  for (const arr of coordArrays) {
+    for (let i = 0; i + 2 < arr.length; i += 3) {
+      const x = arr[i] ?? 0;
+      const y = arr[i + 1] ?? 0;
+      const z = arr[i + 2] ?? 0;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (z < minZ) minZ = z;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
+      found = true;
+    }
+  }
+  if (!found) {
+    return undefined;
+  }
+  const cx = 0.5 * (minX + maxX);
+  const cy = 0.5 * (minY + maxY);
+  const cz = 0.5 * (minZ + maxZ);
+  const halfDiag = 0.5 * Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+  return {
+    center: [cx, cy, cz],
+    radius: Math.max(halfDiag, 0.04),
+  };
+}
 
 function pushWorldPoint(
   out: number[],
@@ -134,12 +223,50 @@ function pushWorldPoint(
   idx: number,
   worldMatrix: THREE.Matrix4,
   tmp: THREE.Vector3,
+  limit: number = MAX_HIGHLIGHT_POINTS_FLOATS,
 ): void {
-  if (out.length >= MAX_HIGHLIGHT_FLOATS) {
+  if (out.length >= limit) {
     return;
   }
   tmp.set(geomPos.getX(idx), geomPos.getY(idx), geomPos.getZ(idx)).applyMatrix4(worldMatrix);
   out.push(tmp.x, tmp.y, tmp.z);
+}
+
+function pushWorldEdge(
+  out: number[],
+  geomPos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  ia: number,
+  ib: number,
+  worldMatrix: THREE.Matrix4,
+  tmpA: THREE.Vector3,
+  tmpB: THREE.Vector3,
+): void {
+  if (out.length >= MAX_HIGHLIGHT_EDGE_FLOATS) {
+    return;
+  }
+  tmpA.set(geomPos.getX(ia), geomPos.getY(ia), geomPos.getZ(ia)).applyMatrix4(worldMatrix);
+  tmpB.set(geomPos.getX(ib), geomPos.getY(ib), geomPos.getZ(ib)).applyMatrix4(worldMatrix);
+  out.push(tmpA.x, tmpA.y, tmpA.z, tmpB.x, tmpB.y, tmpB.z);
+}
+
+function pushWorldTriangle(
+  out: number[],
+  geomPos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  ia: number,
+  ib: number,
+  ic: number,
+  worldMatrix: THREE.Matrix4,
+  tmpA: THREE.Vector3,
+  tmpB: THREE.Vector3,
+  tmpC: THREE.Vector3,
+): void {
+  if (out.length >= MAX_HIGHLIGHT_TRI_FLOATS) {
+    return;
+  }
+  tmpA.set(geomPos.getX(ia), geomPos.getY(ia), geomPos.getZ(ia)).applyMatrix4(worldMatrix);
+  tmpB.set(geomPos.getX(ib), geomPos.getY(ib), geomPos.getZ(ib)).applyMatrix4(worldMatrix);
+  tmpC.set(geomPos.getX(ic), geomPos.getY(ic), geomPos.getZ(ic)).applyMatrix4(worldMatrix);
+  out.push(tmpA.x, tmpA.y, tmpA.z, tmpB.x, tmpB.y, tmpB.z, tmpC.x, tmpC.y, tmpC.z);
 }
 
 function posKey(x: number, y: number, z: number, scale = 1e4): string {
@@ -220,10 +347,13 @@ export function inspectThreeObject(
   let looseShells = 0;
 
   const degenPoints: number[] = [];
+  const degenEdges: number[] = [];
+  const degenTris: number[] = [];
   const nmPoints: number[] = [];
-  const boundaryPoints: number[] = [];
+  const nmEdges: number[] = [];
+  const boundaryEdgesBuf: number[] = [];
   const dupPoints: number[] = [];
-  const loosePoints: number[] = [];
+  const looseTris: number[] = [];
 
   if (triangleCount > 0 && triangleCount <= TOPOLOGY_CHECK_FACE_LIMIT) {
     const tmpA = new THREE.Vector3();
@@ -292,6 +422,10 @@ export function inspectThreeObject(
         if (ca === cb || cb === cc || ca === cc || area <= 1e-10) {
           degenerateFaces += 1;
           pushWorldPoint(degenPoints, pos, ia, meshObj.matrixWorld, tmpA);
+          pushWorldEdge(degenEdges, pos, ia, ib, meshObj.matrixWorld, tmpA, tmpB);
+          pushWorldEdge(degenEdges, pos, ib, ic, meshObj.matrixWorld, tmpA, tmpB);
+          pushWorldEdge(degenEdges, pos, ic, ia, meshObj.matrixWorld, tmpA, tmpB);
+          pushWorldTriangle(degenTris, pos, ia, ib, ic, meshObj.matrixWorld, tmpA, tmpB, tmpC);
           continue;
         }
 
@@ -323,10 +457,10 @@ export function inspectThreeObject(
       for (const rec of edgeCounts.values()) {
         if (rec.count === 1) {
           boundaryEdges += 1;
-          pushWorldPoint(boundaryPoints, pos, rec.ua, meshObj.matrixWorld, tmpA);
-          pushWorldPoint(boundaryPoints, pos, rec.ub, meshObj.matrixWorld, tmpA);
+          pushWorldEdge(boundaryEdgesBuf, pos, rec.ua, rec.ub, meshObj.matrixWorld, tmpA, tmpB);
         } else if (rec.count > 2) {
           nonManifoldEdges += 1;
+          pushWorldEdge(nmEdges, pos, rec.ua, rec.ub, meshObj.matrixWorld, tmpA, tmpB);
           pushWorldPoint(nmPoints, pos, rec.ua, meshObj.matrixWorld, tmpA);
           pushWorldPoint(nmPoints, pos, rec.ub, meshObj.matrixWorld, tmpA);
         }
@@ -370,7 +504,17 @@ export function inspectThreeObject(
         }
         for (let t = 0; t < triLen; t += 1) {
           if (triComp[t] !== mainComp && triComp[t] !== -1) {
-            pushWorldPoint(loosePoints, pos, getIdx(t, 0), meshObj.matrixWorld, tmpA);
+            pushWorldTriangle(
+              looseTris,
+              pos,
+              getIdx(t, 0),
+              getIdx(t, 1),
+              getIdx(t, 2),
+              meshObj.matrixWorld,
+              tmpA,
+              tmpB,
+              tmpC,
+            );
           }
         }
       }
@@ -391,23 +535,34 @@ export function inspectThreeObject(
     deductions += 100;
   }
   if (nonManifoldEdges > 0) {
+    const bounds = computeFocusBounds(nmEdges, nmPoints);
     issues.push({
       code: "NON_MANIFOLD_EDGES",
       severity: "error",
       count: nonManifoldEdges,
       repairOp: "split_non_manifold",
+      highlightEdges: nmEdges,
       highlightPoints: nmPoints,
+      highlightColor: ISSUE_COLORS.NON_MANIFOLD_EDGES,
+      focusCenter: bounds?.center,
+      focusRadius: bounds?.radius,
       message: `${nonManifoldEdges} non-manifold edge(s) shared by >2 triangles.`,
     });
     deductions += 25;
   }
   if (degenerateFaces > 0) {
+    const bounds = computeFocusBounds(degenTris, degenPoints);
     issues.push({
       code: "DEGENERATE_FACES",
       severity: "error",
       count: degenerateFaces,
       repairOp: "drop_degenerate",
+      highlightTriangles: degenTris,
+      highlightEdges: degenEdges,
       highlightPoints: degenPoints,
+      highlightColor: ISSUE_COLORS.DEGENERATE_FACES,
+      focusCenter: bounds?.center,
+      focusRadius: bounds?.radius,
       message: `${degenerateFaces} zero-area or degenerate triangle(s) detected.`,
     });
     deductions += 15;
@@ -423,34 +578,46 @@ export function inspectThreeObject(
     deductions += 5;
   }
   if (boundaryEdges > 0) {
+    const bounds = computeFocusBounds(boundaryEdgesBuf);
     issues.push({
       code: "OPEN_BOUNDARIES",
       severity: "warn",
       count: boundaryEdges,
       repairOp: "fill_small_holes",
-      highlightPoints: boundaryPoints,
+      highlightEdges: boundaryEdgesBuf,
+      highlightColor: ISSUE_COLORS.OPEN_BOUNDARIES,
+      focusCenter: bounds?.center,
+      focusRadius: bounds?.radius,
       message: `${boundaryEdges} open boundary edge(s) detected.`,
     });
     deductions += 10;
   }
   if (duplicateVerts > 0) {
+    const bounds = computeFocusBounds(dupPoints);
     issues.push({
       code: "DUPLICATE_VERTICES",
       severity: "warn",
       count: duplicateVerts,
       repairOp: "merge_duplicates",
       highlightPoints: dupPoints,
+      highlightColor: ISSUE_COLORS.DUPLICATE_VERTICES,
+      focusCenter: bounds?.center,
+      focusRadius: bounds?.radius,
       message: `${duplicateVerts} coincident duplicate vertex/vertices detected.`,
     });
     deductions += 10;
   }
   if (looseShells > 0) {
+    const bounds = computeFocusBounds(looseTris);
     issues.push({
       code: "LOOSE_PARTS",
       severity: "warn",
       count: looseShells,
       repairOp: "drop_loose_parts",
-      highlightPoints: loosePoints,
+      highlightTriangles: looseTris,
+      highlightColor: ISSUE_COLORS.LOOSE_PARTS,
+      focusCenter: bounds?.center,
+      focusRadius: bounds?.radius,
       message: `${looseShells} disconnected loose shell(s) detected inside geometry.`,
     });
     deductions += 10;

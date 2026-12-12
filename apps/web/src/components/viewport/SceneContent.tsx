@@ -6,11 +6,19 @@ import { type ComponentRef, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import {
   computeAutoFrameCamera,
+  createCircularPointTexture,
   createStudioMatcapDataTexture,
   createUvCheckerDataTexture,
+  ISSUE_COLORS,
   type MeshStats,
   type ShadingMode,
 } from "@/lib/viewport";
+
+export interface FocusTarget {
+  center: [number, number, number];
+  radius: number;
+  nonce: number;
+}
 
 interface SceneContentProps {
   rootObject: THREE.Object3D;
@@ -22,6 +30,8 @@ interface SceneContentProps {
   turntable: boolean;
   frameTrigger: number;
   highlightedIssueCodes: Set<string>;
+  xrayDefects: boolean;
+  focusTarget: FocusTarget | null;
   onFpsSample: (fps: number) => void;
 }
 
@@ -35,6 +45,8 @@ export function SceneContent({
   turntable,
   frameTrigger,
   highlightedIssueCodes,
+  xrayDefects,
+  focusTarget,
   onFpsSample,
 }: SceneContentProps) {
   const { camera } = useThree();
@@ -48,13 +60,15 @@ export function SceneContent({
 
   const uvTexture = useMemo(() => createUvCheckerDataTexture(256, 8), []);
   const matcapTexture = useMemo(() => createStudioMatcapDataTexture(128), []);
+  const pointSpriteTexture = useMemo(() => createCircularPointTexture(), []);
 
   useEffect(() => {
     return () => {
       uvTexture.dispose();
       matcapTexture.dispose();
+      pointSpriteTexture?.dispose();
     };
-  }, [matcapTexture, uvTexture]);
+  }, [matcapTexture, pointSpriteTexture, uvTexture]);
 
   // Cache original materials once per loaded object and apply shading mode cleanly.
   useEffect(() => {
@@ -134,6 +148,27 @@ export function SceneContent({
     }
   }, [camera, frameTrigger, stats.bboxMax, stats.bboxMin]);
 
+  // Focus camera tightly onto a selected defect region while preserving viewing angle
+  useEffect(() => {
+    if (!focusTarget) return;
+    const [cx, cy, cz] = focusTarget.center;
+    const target = new THREE.Vector3(cx, cy, cz);
+    const viewDir = camera.position.clone().sub(controlsRef.current?.target ?? target);
+    if (viewDir.lengthSq() < 1e-6) {
+      viewDir.set(0.35, 0.2, 0.91);
+    }
+    viewDir.normalize();
+    const dist = Math.min(Math.max(focusTarget.radius * 3.0, 0.16), 3.0);
+    camera.position.copy(target).addScaledVector(viewDir, dist);
+    camera.near = Math.max(dist * 0.005, 0.002);
+    camera.far = Math.max(dist * 80, 100);
+    camera.updateProjectionMatrix();
+    if (controlsRef.current) {
+      controlsRef.current.target.copy(target);
+      controlsRef.current.update();
+    }
+  }, [camera, focusTarget]);
+
   const boxHelper = useMemo(() => {
     const minVec = new THREE.Vector3(stats.bboxMin[0], stats.bboxMin[1], stats.bboxMin[2]);
     const maxVec = new THREE.Vector3(stats.bboxMax[0], stats.bboxMax[1], stats.bboxMax[2]);
@@ -172,36 +207,54 @@ export function SceneContent({
     Math.max(stats.dimensions[0], stats.dimensions[1], stats.dimensions[2]) * 0.6,
   );
 
-  const highlightGeometries = useMemo(() => {
-    const errorFloats: number[] = [];
-    const warnFloats: number[] = [];
-    for (const issue of stats.issues) {
-      if (!highlightedIssueCodes.has(issue.code) || !issue.highlightPoints?.length) {
-        continue;
-      }
-      const target = issue.severity === "error" ? errorFloats : warnFloats;
-      for (const v of issue.highlightPoints) {
-        target.push(v);
-      }
-    }
-    const buildGeom = (arr: number[]): THREE.BufferGeometry | null => {
-      if (arr.length === 0) return null;
+  const issueOverlays = useMemo(() => {
+    const buildGeom = (arr: number[] | undefined): THREE.BufferGeometry | null => {
+      if (!arr || arr.length === 0) return null;
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(arr), 3));
       return g;
     };
-    return {
-      errorGeom: buildGeom(errorFloats),
-      warnGeom: buildGeom(warnFloats),
-    };
+
+    return stats.issues
+      .filter((issue) => highlightedIssueCodes.has(issue.code))
+      .map((issue) => {
+        const edgeGeom = buildGeom(issue.highlightEdges);
+        const triGeom = buildGeom(issue.highlightTriangles);
+        // Only draw point pins for vertex-localized defects; edge/shell defects already have crisp lines/faces.
+        const showPointPins =
+          issue.code === "DUPLICATE_VERTICES" ||
+          issue.code === "DEGENERATE_FACES" ||
+          issue.code === "NON_MANIFOLD_EDGES";
+        const pointGeom = showPointPins ? buildGeom(issue.highlightPoints) : null;
+        if (!edgeGeom && !triGeom && !pointGeom) {
+          return null;
+        }
+        const color =
+          issue.highlightColor ??
+          ISSUE_COLORS[issue.code] ??
+          (issue.severity === "error" ? "#ef4444" : "#f59e0b");
+        return {
+          code: issue.code,
+          color,
+          edgeGeom,
+          triGeom,
+          pointGeom,
+          triOpacity: issue.code === "LOOSE_PARTS" ? 0.28 : 0.65,
+          pointSizePx: issue.code === "NON_MANIFOLD_EDGES" ? 7 : 5.5,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
   }, [highlightedIssueCodes, stats.issues]);
 
   useEffect(() => {
     return () => {
-      highlightGeometries.errorGeom?.dispose();
-      highlightGeometries.warnGeom?.dispose();
+      for (const layer of issueOverlays) {
+        layer.edgeGeom?.dispose();
+        layer.triGeom?.dispose();
+        layer.pointGeom?.dispose();
+      }
     };
-  }, [highlightGeometries]);
+  }, [issueOverlays]);
 
   return (
     <>
@@ -214,30 +267,51 @@ export function SceneContent({
       <group ref={pivotRef}>
         <primitive object={rootObject} />
         {showBbox ? <primitive object={boxHelper} /> : null}
-        {highlightGeometries.errorGeom ? (
-          <points geometry={highlightGeometries.errorGeom} renderOrder={10}>
-            <pointsMaterial
-              color="#ef4444"
-              size={0.05}
-              sizeAttenuation
-              depthTest={false}
-              transparent
-              opacity={0.95}
-            />
-          </points>
-        ) : null}
-        {highlightGeometries.warnGeom ? (
-          <points geometry={highlightGeometries.warnGeom} renderOrder={9}>
-            <pointsMaterial
-              color="#f59e0b"
-              size={0.045}
-              sizeAttenuation
-              depthTest={false}
-              transparent
-              opacity={0.95}
-            />
-          </points>
-        ) : null}
+        {issueOverlays.map((layer) => (
+          <group key={layer.code}>
+            {layer.triGeom ? (
+              <mesh geometry={layer.triGeom} renderOrder={8}>
+                <meshBasicMaterial
+                  color={layer.color}
+                  transparent
+                  opacity={layer.triOpacity}
+                  side={THREE.DoubleSide}
+                  polygonOffset
+                  polygonOffsetFactor={-2}
+                  polygonOffsetUnits={-2}
+                  depthTest={!xrayDefects}
+                  depthWrite={false}
+                />
+              </mesh>
+            ) : null}
+            {layer.edgeGeom ? (
+              <lineSegments geometry={layer.edgeGeom} renderOrder={9}>
+                <lineBasicMaterial
+                  color={layer.color}
+                  transparent
+                  opacity={0.95}
+                  depthTest={!xrayDefects}
+                  depthWrite={false}
+                />
+              </lineSegments>
+            ) : null}
+            {layer.pointGeom ? (
+              <points geometry={layer.pointGeom} renderOrder={10}>
+                <pointsMaterial
+                  color={layer.color}
+                  map={pointSpriteTexture ?? undefined}
+                  size={layer.pointSizePx}
+                  sizeAttenuation={false}
+                  alphaTest={pointSpriteTexture ? 0.25 : 0}
+                  depthTest={!xrayDefects}
+                  depthWrite={false}
+                  transparent
+                  opacity={0.95}
+                />
+              </points>
+            ) : null}
+          </group>
+        ))}
       </group>
 
       {showGrid ? (

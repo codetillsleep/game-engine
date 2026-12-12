@@ -7,7 +7,7 @@ import { type DragEvent, useCallback, useEffect, useMemo, useState } from "react
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { InspectorPanel } from "@/components/viewport/InspectorPanel";
-import { SceneContent } from "@/components/viewport/SceneContent";
+import { type FocusTarget, SceneContent } from "@/components/viewport/SceneContent";
 import { ViewportToolbar } from "@/components/viewport/ViewportToolbar";
 import { getAssetDownloadUrl, triggerAssetRepair } from "@/lib/api";
 import {
@@ -16,11 +16,13 @@ import {
   createDefaultDemoHumanoidGroup,
   createDefectiveDemoMesh,
   createStressTestMesh,
+  hasIssueGeometry,
   inspectThreeObject,
   type MeshStats,
   type RepairOpName,
   selectLodStrategy,
   type ShadingMode,
+  type ViewportIssue,
 } from "@/lib/viewport";
 
 function disposeObjectResources(obj: THREE.Object3D): void {
@@ -67,6 +69,8 @@ export function ViewportWorkspace() {
     meta: { format: string; fileSizeBytes: number | null };
   } | null>(null);
   const [highlightedIssueCodes, setHighlightedIssueCodes] = useState<Set<string>>(() => new Set());
+  const [xrayDefects, setXrayDefects] = useState(false);
+  const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [selectedRepairOps, setSelectedRepairOps] = useState<Set<RepairOpName>>(
     () =>
       new Set<RepairOpName>([
@@ -112,12 +116,9 @@ export function ViewportWorkspace() {
       }
       const inspected = inspectThreeObject(nextObject, nextMeta);
       setHighlightedIssueCodes(
-        new Set(
-          inspected.issues
-            .filter((i) => i.highlightPoints && i.highlightPoints.length > 0)
-            .map((i) => i.code),
-        ),
+        new Set(inspected.issues.filter((i) => hasIssueGeometry(i)).map((i) => i.code)),
       );
+      setFocusTarget(null);
       setSelectedRepairOps(
         new Set(
           inspected.issues
@@ -285,6 +286,20 @@ export function ViewportWorkspace() {
     replaceObject(restored, originalSnapshot.title, originalSnapshot.meta);
   }, [originalSnapshot, replaceObject]);
 
+  const handleFocusIssue = useCallback((issue: ViewportIssue) => {
+    if (!issue.focusCenter) return;
+    setHighlightedIssueCodes((prev) => {
+      const next = new Set(prev);
+      next.add(issue.code);
+      return next;
+    });
+    setFocusTarget((prev) => ({
+      center: issue.focusCenter as [number, number, number],
+      radius: issue.focusRadius ?? 0.08,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  }, []);
+
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setDragActive(false);
@@ -319,6 +334,8 @@ export function ViewportWorkspace() {
           turntable={turntable}
           frameTrigger={frameTrigger}
           highlightedIssueCodes={highlightedIssueCodes}
+          xrayDefects={xrayDefects}
+          focusTarget={focusTarget}
           onFpsSample={setFps}
         />
       </Canvas>
@@ -370,6 +387,9 @@ export function ViewportWorkspace() {
           onToggleCollapsed={() => setInspectorCollapsed((v) => !v)}
           highlightedIssueCodes={highlightedIssueCodes}
           onToggleIssueHighlight={handleToggleIssueHighlight}
+          xrayDefects={xrayDefects}
+          onToggleXrayDefects={() => setXrayDefects((v) => !v)}
+          onFocusIssue={handleFocusIssue}
           selectedRepairOps={selectedRepairOps}
           onToggleRepairOp={handleToggleRepairOp}
           onAutoFix={() => {

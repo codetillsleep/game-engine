@@ -2,9 +2,12 @@
 
 import {
   formatBytes,
+  hasIssueGeometry,
+  ISSUE_COLORS,
   type LodStrategy,
   type MeshStats,
   type RepairOpName,
+  type ViewportIssue,
 } from "@/lib/viewport";
 
 interface InspectorPanelProps {
@@ -16,6 +19,9 @@ interface InspectorPanelProps {
   onToggleCollapsed: () => void;
   highlightedIssueCodes: Set<string>;
   onToggleIssueHighlight: (code: string) => void;
+  xrayDefects: boolean;
+  onToggleXrayDefects: () => void;
+  onFocusIssue: (issue: ViewportIssue) => void;
   selectedRepairOps: Set<RepairOpName>;
   onToggleRepairOp: (op: RepairOpName) => void;
   onAutoFix: () => void;
@@ -34,6 +40,9 @@ export function InspectorPanel({
   onToggleCollapsed,
   highlightedIssueCodes,
   onToggleIssueHighlight,
+  xrayDefects,
+  onToggleXrayDefects,
+  onFocusIssue,
   selectedRepairOps,
   onToggleRepairOp,
   onAutoFix,
@@ -198,6 +207,21 @@ export function InspectorPanel({
             Issues ({stats.issues.length})
           </h4>
           <div className="flex items-center gap-1.5">
+            {stats.issues.some((i) => hasIssueGeometry(i)) ? (
+              <button
+                type="button"
+                aria-pressed={xrayDefects}
+                onClick={onToggleXrayDefects}
+                title="Show defects through solid surfaces"
+                className={`rounded border px-2 py-1 text-[10px] font-medium ${
+                  xrayDefects
+                    ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                    : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
+                }`}
+              >
+                X-Ray: {xrayDefects ? "On" : "Off"}
+              </button>
+            ) : null}
             {canRestoreOriginal ? (
               <button
                 type="button"
@@ -236,7 +260,8 @@ export function InspectorPanel({
               const highlighted = highlightedIssueCodes.has(issue.code);
               const op = issue.repairOp ?? null;
               const checked = op !== null ? selectedRepairOps.has(op) : false;
-              const hasPoints = Boolean(issue.highlightPoints && issue.highlightPoints.length > 0);
+              const hasOverlay = hasIssueGeometry(issue);
+              const swatch = issue.highlightColor ?? ISSUE_COLORS[issue.code];
               return (
                 <li
                   key={issue.code}
@@ -249,11 +274,28 @@ export function InspectorPanel({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="font-mono text-[10px] font-semibold uppercase">
+                    <span className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase">
+                      {swatch ? (
+                        <span
+                          aria-hidden="true"
+                          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-black/50"
+                          style={{ backgroundColor: swatch }}
+                        />
+                      ) : null}
                       [{issue.severity}] {issue.code}
                     </span>
-                    <div className="flex items-center gap-1.5">
-                      {hasPoints ? (
+                    <div className="flex items-center gap-1">
+                      {issue.focusCenter ? (
+                        <button
+                          type="button"
+                          onClick={() => onFocusIssue(issue)}
+                          title="Frame camera on this defect"
+                          className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-200 hover:bg-neutral-800"
+                        >
+                          Focus
+                        </button>
+                      ) : null}
+                      {hasOverlay ? (
                         <button
                           type="button"
                           aria-pressed={highlighted}
@@ -264,7 +306,7 @@ export function InspectorPanel({
                               : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
                           }`}
                         >
-                          {highlighted ? "Hide" : "Highlight"}
+                          {highlighted ? "Hide" : "Show"}
                         </button>
                       ) : null}
                       {op !== null ? (

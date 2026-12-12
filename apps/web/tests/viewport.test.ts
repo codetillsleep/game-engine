@@ -87,6 +87,16 @@ describe("mesh inspector and procedural shading textures", () => {
     expect(codes).toContain("LOOSE_PARTS");
     expect(before.rigReadiness.score).toBeLessThan(85);
 
+    const boundaryIssue = before.issues.find((i) => i.code === "OPEN_BOUNDARIES");
+    expect(boundaryIssue?.highlightEdges?.length).toBeGreaterThan(0);
+    expect(boundaryIssue?.highlightColor).toBe("#f59e0b");
+    expect(boundaryIssue?.focusCenter).toHaveLength(3);
+    expect(boundaryIssue?.focusRadius).toBeGreaterThan(0);
+
+    const looseIssue = before.issues.find((i) => i.code === "LOOSE_PARTS");
+    expect(looseIssue?.highlightTriangles?.length).toBeGreaterThan(0);
+    expect(looseIssue?.highlightColor).toBe("#a855f7");
+
     const { repairedRoot, changes } = applyClientSideRepair(dirty, [
       "merge_duplicates",
       "drop_degenerate",
