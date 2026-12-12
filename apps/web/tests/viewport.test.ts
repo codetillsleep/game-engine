@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyClientSideRepair,
   BLENDER_ORBIT_CONFIG,
+  clusterDefectHotspots,
   computeAutoFrameCamera,
   computeAxisPresetCamera,
   computeFocusOnPointFraming,
@@ -13,6 +14,7 @@ import {
   createUvCheckerDataTexture,
   formatBytes,
   inspectThreeObject,
+  parseObjFaceCounts,
   resolveViewPieKey,
   selectLodStrategy,
 } from "../src/lib/viewport";
@@ -439,5 +441,54 @@ describe("mesh inspector and procedural shading textures", () => {
       secondFocus.position[2] - secondFocus.target[2],
     );
     expect(distSecond).toBeLessThan(distFirst);
+  });
+
+  it("parses exact quad, triangle, and n-gon counts from OBJ text and exposes 0 when absent", () => {
+    const pureQuads = parseObjFaceCounts("f 1 2 3 4\nf 5/1 6/2 7/3 8/4\n");
+    expect(pureQuads).toEqual({ triangles: 0, quads: 2, ngons: 0 });
+
+    const pureTris = parseObjFaceCounts("f 1 2 3\nf 2 3 4\n");
+    expect(pureTris).toEqual({ triangles: 2, quads: 0, ngons: 0 });
+
+    const mixed = parseObjFaceCounts("f 1 2 3\nf 1 2 3 4\nf 1 2 3 4 5\nf 1 2 3 4 5 6\n");
+    expect(mixed).toEqual({ triangles: 1, quads: 1, ngons: 2 });
+
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+    const statsNoNative = inspectThreeObject(cube, { format: "glb", fileSizeBytes: null });
+    expect(statsNoNative.quadCount).toBe(0);
+    expect(statsNoNative.ngonCount).toBe(0);
+    expect(statsNoNative.edgeCount).toBeGreaterThan(0);
+
+    const statsWithObj = inspectThreeObject(cube, {
+      format: "obj",
+      fileSizeBytes: 512,
+      nativeFaceCounts: { triangles: 2, quads: 4, ngons: 1 },
+    });
+    expect(statsWithObj.quadCount).toBe(4);
+    expect(statsWithObj.ngonCount).toBe(1);
+    expect(statsWithObj.nativeFaceCounts).toEqual({ triangles: 2, quads: 4, ngons: 1 });
+  });
+
+  it("clusters spatial defects into tight per-region hotspots sorted by density", () => {
+    const spots = clusterDefectHotspots(
+      [
+        [
+          // Smaller cluster near head (2 points)
+          0.0, 1.6, 0.05,
+          0.02, 1.61, 0.06,
+          // Larger cluster near left shoulder (4 points)
+          0.35, 1.32, 0.01,
+          0.36, 1.33, 0.02,
+          0.37, 1.31, 0.01,
+          0.35, 1.34, 0.0,
+        ],
+      ],
+      0.15,
+    );
+    expect(spots).toHaveLength(2);
+    expect(spots[0]?.count).toBe(4);
+    expect(spots[0]?.center[0]).toBeGreaterThan(0.3);
+    expect(spots[1]?.count).toBe(2);
+    expect(spots[1]?.center[1]).toBeCloseTo(1.605, 2);
   });
 });

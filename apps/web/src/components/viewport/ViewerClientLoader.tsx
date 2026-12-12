@@ -8,7 +8,7 @@ const ViewportWorkspace = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="flex h-screen w-screen items-center justify-center bg-neutral-950 text-xs text-neutral-400">
+      <div className="flex h-screen w-screen items-center justify-center bg-[#2b2b2b] text-xs text-[#9a9a9a]">
         Initializing WebGL2 3D Viewport...
       </div>
     ),
@@ -19,7 +19,7 @@ export function ViewerClientLoader() {
   return (
     <Suspense
       fallback={
-        <div className="flex h-screen w-screen items-center justify-center bg-neutral-950 text-xs text-neutral-400">
+        <div className="flex h-screen w-screen items-center justify-center bg-[#2b2b2b] text-xs text-[#9a9a9a]">
           Loading 3D Viewport...
         </div>
       }

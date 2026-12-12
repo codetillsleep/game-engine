@@ -95,10 +95,10 @@ export function ViewportToolbar({
         </div>
 
         <label className="cursor-pointer rounded bg-[#282828] px-2 py-1 text-[#dcdcdc] hover:bg-[#383838]">
-          Open GLB
+          Open 3D
           <input
             type="file"
-            accept=".glb,.gltf"
+            accept=".glb,.gltf,.obj"
             onChange={handleFileChange}
             className="sr-only"
           />

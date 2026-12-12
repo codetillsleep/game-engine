@@ -22,7 +22,8 @@ interface InspectorPanelProps {
   onToggleIssueHighlight: (code: string) => void;
   xrayDefects: boolean;
   onToggleXrayDefects: () => void;
-  onFocusIssue: (issue: ViewportIssue) => void;
+  activeHotspotIndices: Record<string, number>;
+  onFocusIssue: (issue: ViewportIssue, stepDelta?: number) => void;
   selectedRepairOps: Set<RepairOpName>;
   onToggleRepairOp: (op: RepairOpName) => void;
   onAutoFix: () => void;
@@ -44,6 +45,7 @@ export function InspectorPanel({
   onToggleIssueHighlight,
   xrayDefects,
   onToggleXrayDefects,
+  activeHotspotIndices,
   onFocusIssue,
   selectedRepairOps,
   onToggleRepairOp,
@@ -105,29 +107,48 @@ export function InspectorPanel({
           </span>
         </div>
 
-        <dl className="grid grid-cols-2 gap-2 rounded border border-[#383838] bg-[#1f1f1f] p-2.5">
+        <dl className="grid grid-cols-3 gap-2 rounded border border-[#383838] bg-[#1f1f1f] p-2.5">
           <div>
             <dt className="text-[10px] text-[#9e9e9e]">Triangles</dt>
-            <dd className="font-mono text-sm font-semibold">
-              {stats.triangleCount.toLocaleString()}
+            <dd className="font-mono text-xs font-semibold">
+              {(stats.nativeFaceCounts
+                ? stats.nativeFaceCounts.triangles
+                : stats.triangleCount
+              ).toLocaleString()}
             </dd>
+          </div>
+          <div>
+            <dt className="text-[10px] text-[#9e9e9e]">Quads</dt>
+            <dd className="font-mono text-xs font-semibold">
+              {stats.quadCount.toLocaleString()}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[10px] text-[#9e9e9e]">N-gons</dt>
+            <dd className="font-mono text-xs font-semibold">
+              {stats.ngonCount.toLocaleString()}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[10px] text-[#9e9e9e]">Edges</dt>
+            <dd className="font-mono text-xs">{stats.edgeCount.toLocaleString()}</dd>
           </div>
           <div>
             <dt className="text-[10px] text-[#9e9e9e]">Vertices</dt>
-            <dd className="font-mono text-sm font-semibold">
-              {stats.vertexCount.toLocaleString()}
-            </dd>
+            <dd className="font-mono text-xs">{stats.vertexCount.toLocaleString()}</dd>
           </div>
           <div>
             <dt className="text-[10px] text-[#9e9e9e]">Sub-meshes</dt>
-            <dd className="font-mono text-xs">{stats.meshCount}</dd>
-          </div>
-          <div>
-            <dt className="text-[10px] text-[#9e9e9e]">LOD Mode</dt>
-            <dd className="font-mono text-xs uppercase">{lod.tier}</dd>
+            <dd className="font-mono text-xs">{stats.meshCount.toLocaleString()}</dd>
           </div>
         </dl>
-        <p className="text-[11px] text-[#9e9e9e]">{lod.reason}</p>
+        <p className="text-[10px] text-[#9e9e9e]">
+          {stats.nativeFaceCounts && (stats.quadCount > 0 || stats.ngonCount > 0)
+            ? `Render Tris: ${stats.triangleCount.toLocaleString()} · LOD: ${lod.tier.toUpperCase()}`
+            : stats.format === "glb" || stats.format === "gltf"
+              ? `glTF exports triangulated geometry (0 quads) · LOD: ${lod.tier.toUpperCase()}`
+              : `LOD: ${lod.tier.toUpperCase()} — ${lod.reason}`}
+        </p>
       </section>
 
       <section className="space-y-1.5">
@@ -274,15 +295,33 @@ export function InspectorPanel({
               const checked = op !== null ? selectedRepairOps.has(op) : false;
               const hasOverlay = hasIssueGeometry(issue);
               const swatch = issue.highlightColor ?? ISSUE_COLORS[issue.code];
+              const hotspots = issue.hotspots ?? [];
+              const canFocus = Boolean(issue.focusCenter || hotspots.length > 0);
+              const activeIdx = activeHotspotIndices[issue.code];
+              const hasStartedFocusing = activeIdx !== undefined;
               return (
                 <li
                   key={issue.code}
-                  className={`rounded-md border p-2 ${
+                  onClick={() => {
+                    if (canFocus) {
+                      onFocusIssue(issue, hasStartedFocusing ? 1 : 0);
+                    }
+                  }}
+                  title={
+                    canFocus
+                      ? hotspots.length > 1
+                        ? "Click to zoom to defect cluster (click again for next spot)"
+                        : "Click to zoom directly onto this defect"
+                      : undefined
+                  }
+                  className={`rounded border p-2 transition ${
+                    canFocus ? "cursor-pointer hover:brightness-110" : ""
+                  } ${
                     issue.severity === "error"
-                      ? "border-red-800 bg-red-950/50 text-red-200"
+                      ? "border-red-800/80 bg-red-950/45 text-red-200"
                       : issue.severity === "warn"
-                        ? "border-amber-800 bg-amber-950/40 text-amber-200"
-                        : "border-neutral-800 bg-neutral-900/60 text-neutral-300"
+                        ? "border-amber-800/80 bg-amber-950/35 text-amber-200"
+                        : "border-[#383838] bg-[#1f1f1f] text-[#b8b8b8]"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
@@ -296,15 +335,41 @@ export function InspectorPanel({
                       ) : null}
                       [{issue.severity}] {issue.code}
                     </span>
-                    <div className="flex items-center gap-1">
-                      {issue.focusCenter ? (
+                    <div
+                      className="flex items-center gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {hotspots.length > 1 ? (
+                        <div className="flex items-center overflow-hidden rounded border border-[#454545] bg-[#1a1a1a] font-mono text-[9px] text-[#d4d4d4]">
+                          <button
+                            type="button"
+                            onClick={() => onFocusIssue(issue, -1)}
+                            title="Previous defect cluster"
+                            className="px-1 py-0.5 hover:bg-[#383838]"
+                          >
+                            ‹
+                          </button>
+                          <span className="px-1">
+                            {(activeIdx ?? 0) + 1}/{hotspots.length}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onFocusIssue(issue, 1)}
+                            title="Next defect cluster"
+                            className="px-1 py-0.5 hover:bg-[#383838]"
+                          >
+                            ›
+                          </button>
+                        </div>
+                      ) : null}
+                      {canFocus ? (
                         <button
                           type="button"
-                          onClick={() => onFocusIssue(issue)}
-                          title="Frame camera on this defect"
-                          className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-200 hover:bg-neutral-800"
+                          onClick={() => onFocusIssue(issue, hasStartedFocusing ? 1 : 0)}
+                          title="Zoom camera onto this defect"
+                          className="rounded border border-[#454545] bg-[#1f1f1f] px-1.5 py-0.5 text-[10px] text-[#e5e5e5] hover:bg-[#4772b3] hover:text-white"
                         >
-                          Focus
+                          Zoom
                         </button>
                       ) : null}
                       {hasOverlay ? (
@@ -314,8 +379,8 @@ export function InspectorPanel({
                           onClick={() => onToggleIssueHighlight(issue.code)}
                           className={`rounded border px-1.5 py-0.5 text-[10px] ${
                             highlighted
-                              ? "border-sky-400 bg-sky-500/20 text-sky-200"
-                              : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
+                              ? "border-[#6a95d6] bg-[#4772b3] text-white"
+                              : "border-[#454545] bg-[#1f1f1f] text-[#cfcfcf] hover:bg-[#383838]"
                           }`}
                         >
                           {highlighted ? "Hide" : "Show"}
@@ -327,7 +392,7 @@ export function InspectorPanel({
                             type="checkbox"
                             checked={checked}
                             onChange={() => onToggleRepairOp(op)}
-                            className="h-3 w-3 accent-sky-400"
+                            className="h-3 w-3 accent-[#4772b3]"
                           />
                           <span>Fix</span>
                         </label>

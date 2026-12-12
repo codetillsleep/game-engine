@@ -4,7 +4,6 @@ import { Canvas } from "@react-three/fiber";
 import { useSearchParams } from "next/navigation";
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { InspectorPanel } from "@/components/viewport/InspectorPanel";
 import {
   type CameraPresetRequest,
@@ -13,6 +12,12 @@ import {
 } from "@/components/viewport/SceneContent";
 import { ViewPieMenu } from "@/components/viewport/ViewPieMenu";
 import { ViewportStatusBar, ViewportToolbar } from "@/components/viewport/ViewportToolbar";
+import {
+  clearActiveModel,
+  loadActiveModelAsync,
+  setActiveModel,
+  updateActiveModelObject,
+} from "@/lib/activeModelStore";
 import { getAssetDownloadUrl, triggerAssetRepair } from "@/lib/api";
 import {
   applyClientSideRepair,
@@ -24,6 +29,8 @@ import {
   hasIssueGeometry,
   inspectThreeObject,
   type MeshStats,
+  type NativeFaceCounts,
+  parseLocalModelBuffer,
   type ProjectionMode,
   type RepairOpName,
   resolveViewPieKey,
@@ -73,7 +80,7 @@ export function ViewportWorkspace() {
   const [sceneState, setSceneState] = useState<{
     rootObject: THREE.Object3D;
     title: string;
-    meta: { format: string; fileSizeBytes: number | null };
+    meta: { format: string; fileSizeBytes: number | null; nativeFaceCounts?: NativeFaceCounts | null };
     stats: MeshStats;
   }>(() => {
     const initialObj = createDefaultDemoHumanoidGroup();
@@ -86,6 +93,14 @@ export function ViewportWorkspace() {
     };
   });
   const { rootObject, title: assetTitle, meta, stats } = sceneState;
+  const latestRootRef = useRef<THREE.Object3D>(rootObject);
+  latestRootRef.current = rootObject;
+
+  useEffect(() => {
+    return () => {
+      disposeObjectResources(latestRootRef.current);
+    };
+  }, []);
 
   const [shadingMode, setShadingMode] = useState<ShadingMode>("shaded");
   const [projectionMode, setProjectionMode] = useState<ProjectionMode>("perspective");
@@ -113,10 +128,11 @@ export function ViewportWorkspace() {
   const [originalSnapshot, setOriginalSnapshot] = useState<{
     obj: THREE.Object3D;
     title: string;
-    meta: { format: string; fileSizeBytes: number | null };
+    meta: { format: string; fileSizeBytes: number | null; nativeFaceCounts?: NativeFaceCounts | null };
   } | null>(null);
   const [highlightedIssueCodes, setHighlightedIssueCodes] = useState<Set<string>>(() => new Set());
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
+  const [activeHotspotIndices, setActiveHotspotIndices] = useState<Record<string, number>>({});
   const [selectedRepairOps, setSelectedRepairOps] = useState<Set<RepairOpName>>(
     () =>
       new Set<RepairOpName>([
@@ -145,7 +161,11 @@ export function ViewportWorkspace() {
     (
       nextObject: THREE.Object3D,
       nextTitle: string,
-      nextMeta: { format: string; fileSizeBytes: number | null },
+      nextMeta: {
+        format: string;
+        fileSizeBytes: number | null;
+        nativeFaceCounts?: NativeFaceCounts | null;
+      },
       keepOriginalSnapshot = false,
     ) => {
       const inspected = inspectThreeObject(nextObject, nextMeta);
@@ -171,6 +191,7 @@ export function ViewportWorkspace() {
         new Set(inspected.issues.filter((i) => hasIssueGeometry(i)).map((i) => i.code)),
       );
       setFocusTarget(null);
+      setActiveHotspotIndices({});
       setViewLabel("User");
       setSelectedRepairOps(
         new Set(
@@ -185,24 +206,35 @@ export function ViewportWorkspace() {
     [],
   );
 
-  const loadGlbBuffer = useCallback(
-    (buffer: ArrayBuffer, filename: string, fileSizeBytes: number | null) => {
-      const loader = new GLTFLoader();
-      const ext = filename.toLowerCase().endsWith(".gltf") ? "gltf" : "glb";
-      loader.parse(
-        buffer,
-        "",
-        (gltf) => {
-          replaceObject(gltf.scene, filename, {
-            format: ext,
+  const loadBufferAndPersist = useCallback(
+    async (
+      buffer: ArrayBuffer,
+      filename: string,
+      fileSizeBytes: number | null,
+      persistToStore = true,
+    ) => {
+      try {
+        const parsed = await parseLocalModelBuffer(buffer, filename);
+        if (persistToStore) {
+          setActiveModel({
+            filename,
+            format: parsed.format,
             fileSizeBytes,
+            buffer,
+            nativeFaceCounts: parsed.nativeFaceCounts,
+            cachedObject: parsed.root,
+            updatedAt: Date.now(),
           });
-        },
-        (err) => {
-          const message = err instanceof Error ? err.message : "Failed to parse GLB/GLTF file.";
-          setLoadError(message);
-        },
-      );
+        }
+        replaceObject(parsed.root, filename, {
+          format: parsed.format,
+          fileSizeBytes,
+          nativeFaceCounts: parsed.nativeFaceCounts ?? null,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Failed to parse 3D model file.";
+        setLoadError(message);
+      }
     },
     [replaceObject],
   );
@@ -211,15 +243,43 @@ export function ViewportWorkspace() {
     async (file: File) => {
       setLoadError(null);
       const lower = file.name.toLowerCase();
-      if (!lower.endsWith(".glb") && !lower.endsWith(".gltf")) {
-        setLoadError("Browser local preview supports .glb and .gltf files.");
+      if (!lower.endsWith(".glb") && !lower.endsWith(".gltf") && !lower.endsWith(".obj")) {
+        setLoadError("Supported local formats: .glb, .gltf, and .obj.");
         return;
       }
       const buffer = await file.arrayBuffer();
-      loadGlbBuffer(buffer, file.name, file.size);
+      await loadBufferAndPersist(buffer, file.name, file.size, true);
     },
-    [loadGlbBuffer],
+    [loadBufferAndPersist],
   );
+
+  // Restore last uploaded/repaired model across /viewer <-> /annotate navigation and reloads
+  useEffect(() => {
+    if (assetId) return;
+    let cancelled = false;
+    async function restoreActive() {
+      const record = await loadActiveModelAsync();
+      if (cancelled || !record) return;
+      if (record.cachedObject) {
+        replaceObject(record.cachedObject, record.filename, {
+          format: record.format,
+          fileSizeBytes: record.fileSizeBytes,
+          nativeFaceCounts: record.nativeFaceCounts ?? null,
+        });
+      } else {
+        await loadBufferAndPersist(
+          record.buffer,
+          record.filename,
+          record.fileSizeBytes,
+          false,
+        );
+      }
+    }
+    void restoreActive();
+    return () => {
+      cancelled = true;
+    };
+  }, [assetId, loadBufferAndPersist, replaceObject]);
 
   // Load remote signed asset if ?assetId= is passed
   useEffect(() => {
@@ -242,7 +302,7 @@ export function ViewportWorkspace() {
         }
         const buf = await res.arrayBuffer();
         if (!cancelled) {
-          loadGlbBuffer(buf, signed.filename, signed.size_bytes);
+          await loadBufferAndPersist(buf, signed.filename, signed.size_bytes, true);
         }
       } catch (err) {
         if (!cancelled) {
@@ -254,7 +314,7 @@ export function ViewportWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [assetId, loadGlbBuffer]);
+  }, [assetId, loadBufferAndPersist]);
 
   const handleViewPieAction = useCallback(
     (action: ViewPieAction) => {
@@ -411,7 +471,16 @@ export function ViewportWorkspace() {
         });
       }
       const { repairedRoot, changes } = applyClientSideRepair(rootObject, ops);
-      replaceObject(repairedRoot, `${assetTitle} (Repaired)`, meta, true);
+      const nextTitle = assetTitle.endsWith("(Repaired)")
+        ? assetTitle
+        : `${assetTitle} (Repaired)`;
+      replaceObject(
+        repairedRoot,
+        nextTitle,
+        { format: meta.format, fileSizeBytes: meta.fileSizeBytes, nativeFaceCounts: null },
+        true,
+      );
+      updateActiveModelObject(repairedRoot, nextTitle, true);
       setRepairBanner(
         serverMsg ??
           (changes.length > 0 ? changes.join(" ") : "Mesh normalized (non-destructive copy)."),
@@ -427,22 +496,45 @@ export function ViewportWorkspace() {
     if (!originalSnapshot) return;
     const restored = cloneThreeObject(originalSnapshot.obj);
     replaceObject(restored, originalSnapshot.title, originalSnapshot.meta);
+    updateActiveModelObject(restored, originalSnapshot.title, false);
   }, [originalSnapshot, replaceObject]);
 
-  const handleFocusIssue = useCallback((issue: ViewportIssue) => {
-    if (!issue.focusCenter) return;
-    setHighlightedIssueCodes((prev) => {
-      const next = new Set(prev);
-      next.add(issue.code);
-      return next;
-    });
-    setViewLabel("Focus");
-    setFocusTarget((prev) => ({
-      center: issue.focusCenter as [number, number, number],
-      radius: issue.focusRadius ?? 0.08,
-      nonce: (prev?.nonce ?? 0) + 1,
-    }));
-  }, []);
+  const handleFocusIssue = useCallback(
+    (issue: ViewportIssue, stepDelta = 0) => {
+      const hotspots = issue.hotspots ?? [];
+      let nextCenter = issue.focusCenter;
+      let nextRadius = issue.focusRadius ?? 0.08;
+
+      if (hotspots.length > 0) {
+        const current = activeHotspotIndices[issue.code];
+        const nextIdx =
+          current === undefined && stepDelta === 0
+            ? 0
+            : (((current ?? 0) + stepDelta) % hotspots.length + hotspots.length) %
+              hotspots.length;
+        const spot = hotspots[nextIdx];
+        if (spot) {
+          nextCenter = spot.center;
+          nextRadius = spot.radius;
+        }
+        setActiveHotspotIndices((prev) => ({ ...prev, [issue.code]: nextIdx }));
+      }
+
+      if (!nextCenter) return;
+      setHighlightedIssueCodes((prev) => {
+        const next = new Set(prev);
+        next.add(issue.code);
+        return next;
+      });
+      setViewLabel("Focus");
+      setFocusTarget((prev) => ({
+        center: nextCenter as [number, number, number],
+        radius: nextRadius,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    },
+    [activeHotspotIndices],
+  );
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
@@ -499,24 +591,27 @@ export function ViewportWorkspace() {
           setViewLabel("User");
           setFrameTrigger((c) => c + 1);
         }}
-        onResetDemo={() =>
+        onResetDemo={() => {
+          clearActiveModel();
           replaceObject(createDefaultDemoHumanoidGroup(), "Canonical Demo Humanoid", {
             format: "canonical",
             fileSizeBytes: null,
-          })
-        }
-        onLoadDefectDemo={() =>
+          });
+        }}
+        onLoadDefectDemo={() => {
+          clearActiveModel();
           replaceObject(createDefectiveDemoMesh(), "Defective Demo Mesh", {
             format: "defect-demo",
             fileSizeBytes: null,
-          })
-        }
-        onRunStressTest={() =>
+          });
+        }}
+        onRunStressTest={() => {
+          clearActiveModel();
           replaceObject(createStressTestMesh(1_000_000), "1M Triangle Stress Mesh", {
             format: "benchmark",
             fileSizeBytes: null,
-          })
-        }
+          });
+        }}
         onFileSelected={(file) => {
           void handleFile(file);
         }}
@@ -564,7 +659,13 @@ export function ViewportWorkspace() {
             </span>
           </div>
           <span className="font-mono text-[10px] text-[#b8b8b8]">
-            Tris: {stats.triangleCount.toLocaleString()} | Verts:{" "}
+            Tris:{" "}
+            {(stats.nativeFaceCounts
+              ? stats.nativeFaceCounts.triangles
+              : stats.triangleCount
+            ).toLocaleString()}{" "}
+            | Quads: {stats.quadCount.toLocaleString()} | Edges:{" "}
+            {stats.edgeCount.toLocaleString()} | Verts:{" "}
             {stats.vertexCount.toLocaleString()} | {stats.dimensions[0].toFixed(2)} ×{" "}
             {stats.dimensions[1].toFixed(2)} × {stats.dimensions[2].toFixed(2)} m
           </span>
@@ -592,6 +693,7 @@ export function ViewportWorkspace() {
             onToggleIssueHighlight={handleToggleIssueHighlight}
             xrayDefects={xrayMode}
             onToggleXrayDefects={() => setXrayMode((v) => !v)}
+            activeHotspotIndices={activeHotspotIndices}
             onFocusIssue={handleFocusIssue}
             selectedRepairOps={selectedRepairOps}
             onToggleRepairOp={handleToggleRepairOp}
@@ -608,7 +710,7 @@ export function ViewportWorkspace() {
         {dragActive ? (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-4 border-dashed border-[#4772b3] bg-[#1e2c42]/45 backdrop-blur-sm">
             <p className="rounded bg-[#1d1d1d]/95 px-5 py-3 text-sm font-semibold text-[#e5e5e5] shadow-xl">
-              Drop .glb or .gltf model to inspect in 3D
+              Drop .glb, .gltf, or .obj model to inspect in 3D
             </p>
           </div>
         ) : null}

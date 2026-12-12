@@ -412,29 +412,56 @@ export function SceneContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cameraPresetRequest, stats.bboxMax, stats.bboxMin]);
 
-  // Focus camera tightly onto a selected defect region while preserving viewing angle
+  // Focus camera smoothly onto a selected defect hotspot while preserving viewing angle
   useEffect(() => {
     if (!focusTarget) return;
     const [cx, cy, cz] = focusTarget.center;
-    const target = new THREE.Vector3(cx, cy + groundOffsetY, cz);
+    const endTarget = new THREE.Vector3(cx, cy + groundOffsetY, cz);
     const activeCam =
       projectionMode === "orthographic" ? orthoRef.current : perspRef.current;
-    const currentPos = activeCam?.position.clone() ?? new THREE.Vector3(0.4, 1.0, 1.5);
-    const viewDir = currentPos.sub(controlsRef.current?.target ?? target);
+    const currTarget = controlsRef.current?.target.clone() ?? endTarget.clone();
+    const currPos = activeCam?.position.clone() ?? new THREE.Vector3(0.4, 1.0, 1.5);
+    const viewDir = currPos.clone().sub(currTarget);
     if (viewDir.lengthSq() < 1e-6) {
       viewDir.set(0.35, 0.2, 0.91);
     }
     viewDir.normalize();
-    const dist = Math.min(Math.max(focusTarget.radius * 3.0, 0.16), 3.0);
-    const pos = target.clone().addScaledVector(viewDir, dist);
-    applyFraming({
-      position: [pos.x, pos.y, pos.z],
-      target: [target.x, target.y, target.z],
-      near: Math.max(dist * 0.005, 0.002),
-      far: Math.max(dist * 80, 100),
-    });
+    const dist = Math.min(
+      Math.max(focusTarget.radius * 2.5, 0.14),
+      Math.max(modelRadius * 0.65, 0.45),
+    );
+    const endPos = endTarget.clone().addScaledVector(viewDir, dist);
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(45 * 0.5));
+    const h = Math.max(size.height, 200);
+
+    animRef.current = {
+      elapsed: 0,
+      duration: 0.26,
+      startPos: currPos,
+      endPos,
+      startTarget: currTarget,
+      endTarget,
+      startZoom: orthoRef.current?.zoom ?? 1,
+      endZoom: h / (2 * dist * tanHalf),
+      near: Math.max(dist * 0.002, 0.002),
+      far: Math.max(dist * 80, 150),
+    };
+    showFocusCursor([endTarget.x, endTarget.y, endTarget.z]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusTarget]);
+
+  const focusCursorGeom = useMemo(() => {
+    if (!focusCursorPos) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(focusCursorPos), 3));
+    return g;
+  }, [focusCursorPos]);
+
+  useEffect(() => {
+    return () => {
+      focusCursorGeom?.dispose();
+    };
+  }, [focusCursorGeom]);
 
   const boxHelper = useMemo(() => {
     const minVec = new THREE.Vector3(stats.bboxMin[0], stats.bboxMin[1], stats.bboxMin[2]);
@@ -765,14 +792,8 @@ export function SceneContent({
         ))}
       </group>
 
-      {focusCursorPos ? (
-        <points renderOrder={20}>
-          <bufferGeometry>
-            <bufferAttribute
-              attach="attributes-position"
-              args={[new Float32Array(focusCursorPos), 3]}
-            />
-          </bufferGeometry>
+      {focusCursorGeom ? (
+        <points geometry={focusCursorGeom} renderOrder={20}>
           <pointsMaterial
             color="#ff9933"
             map={pointSpriteTexture ?? undefined}

@@ -8,7 +8,7 @@ const AnnotateWorkspace = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="flex h-screen w-screen items-center justify-center bg-neutral-950 text-xs text-neutral-400">
+      <div className="flex h-screen w-screen items-center justify-center bg-[#2b2b2b] text-xs text-[#9a9a9a]">
         Initializing Annotation Studio...
       </div>
     ),
@@ -19,7 +19,7 @@ export function AnnotateClientLoader() {
   return (
     <Suspense
       fallback={
-        <div className="flex h-screen w-screen items-center justify-center bg-neutral-950 text-xs text-neutral-400">
+        <div className="flex h-screen w-screen items-center justify-center bg-[#2b2b2b] text-xs text-[#9a9a9a]">
           Loading Annotation Studio...
         </div>
       }

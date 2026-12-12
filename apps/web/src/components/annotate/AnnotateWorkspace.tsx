@@ -4,10 +4,15 @@ import { Canvas } from "@react-three/fiber";
 import Link from "next/link";
 import { type ChangeEvent, type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { AnnotateScene } from "@/components/annotate/AnnotateScene";
 import { type CameraPresetRequest } from "@/components/viewport/SceneContent";
 import { ViewPieMenu } from "@/components/viewport/ViewPieMenu";
+import {
+  getActiveAnnotationDoc,
+  loadActiveModelAsync,
+  setActiveAnnotationDoc,
+  setActiveModel,
+} from "@/lib/activeModelStore";
 import {
   type AnnotationDocument,
   type AnnotationMode,
@@ -26,6 +31,7 @@ import {
 import {
   type CameraPreset,
   createDefaultDemoHumanoidGroup,
+  parseLocalModelBuffer,
   type ProjectionMode,
   resolveViewPieKey,
   type ViewPieAction,
@@ -74,10 +80,76 @@ export function AnnotateWorkspace() {
     };
   });
   const { rootObject, bounds: meshBounds } = sceneState;
+  const latestRootRef = useRef<THREE.Object3D>(rootObject);
+  latestRootRef.current = rootObject;
+
+  useEffect(() => {
+    return () => {
+      disposeObjectResources(latestRootRef.current);
+    };
+  }, []);
 
   const [doc, setDoc] = useState<AnnotationDocument>(() =>
     createInitialAnnotationDocument("Canonical Demo Humanoid", true),
   );
+
+  // Restore active uploaded/repaired model and in-progress annotations across /viewer <-> /annotate
+  useEffect(() => {
+    let cancelled = false;
+    async function restoreSessionModel() {
+      const record = await loadActiveModelAsync();
+      const savedDoc = getActiveAnnotationDoc();
+      if (cancelled) return;
+
+      if (record) {
+        try {
+          const obj =
+            record.cachedObject ??
+            (await parseLocalModelBuffer(record.buffer, record.filename)).root;
+          if (cancelled) {
+            if (!record.cachedObject) disposeObjectResources(obj);
+            return;
+          }
+          const nextBounds = computeObjectBounds(obj);
+          setSceneState((prev) => {
+            disposeObjectResources(prev.rootObject);
+            return { rootObject: obj, bounds: nextBounds };
+          });
+          if (savedDoc && savedDoc.assetName === record.filename) {
+            setDoc(savedDoc);
+            setStatusMessage(`Restored ${record.filename} with saved annotations.`);
+          } else {
+            const freshDoc = createInitialAnnotationDocument(record.filename, false);
+            setDoc(freshDoc);
+            setStatusMessage(
+              `Loaded ${record.filename} from 3D Viewport. Click mesh to place landmarks or Seed Template.`,
+            );
+          }
+          setFrameTrigger((c) => c + 1);
+          return;
+        } catch (err) {
+          if (!cancelled) {
+            setStatusMessage(
+              err instanceof Error ? err.message : "Failed to restore active 3D model.",
+            );
+          }
+        }
+      }
+
+      if (savedDoc && !record) {
+        setDoc(savedDoc);
+      }
+    }
+    void restoreSessionModel();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist annotation changes so hopping to /viewer and back keeps work intact
+  useEffect(() => {
+    setActiveAnnotationDoc(doc);
+  }, [doc]);
   const [mode, setMode] = useState<AnnotationMode>("landmarks");
   const [activeLandmarkId, setActiveLandmarkId] = useState<string>("head_top");
   const [activeBoneId, setActiveBoneId] = useState<string>("pelvis");
@@ -271,32 +343,36 @@ export function AnnotateWorkspace() {
 
   const loadModelFile = useCallback(async (file: File) => {
     const lower = file.name.toLowerCase();
-    if (!lower.endsWith(".glb") && !lower.endsWith(".gltf")) {
-      setStatusMessage("Browser local annotation supports .glb and .gltf files.");
+    if (!lower.endsWith(".glb") && !lower.endsWith(".gltf") && !lower.endsWith(".obj")) {
+      setStatusMessage("Supported local formats: .glb, .gltf, and .obj.");
       return;
     }
-    const buffer = await file.arrayBuffer();
-    const loader = new GLTFLoader();
-    loader.parse(
-      buffer,
-      "",
-      (gltf) => {
-        const nextBounds = computeObjectBounds(gltf.scene);
-        setSceneState((prev) => {
-          disposeObjectResources(prev.rootObject);
-          return { rootObject: gltf.scene, bounds: nextBounds };
-        });
-        setDoc(createInitialAnnotationDocument(file.name, false));
-        setViewLabel("User");
-        setFrameTrigger((c) => c + 1);
-        setStatusMessage(
-          `Loaded ${file.name}. Click mesh to place landmarks or Seed Template to auto-fit bounds.`,
-        );
-      },
-      (err) => {
-        setStatusMessage(err instanceof Error ? err.message : "Failed to parse GLB/GLTF.");
-      },
-    );
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsed = await parseLocalModelBuffer(buffer, file.name);
+      const nextBounds = computeObjectBounds(parsed.root);
+      setActiveModel({
+        filename: file.name,
+        format: parsed.format,
+        fileSizeBytes: file.size,
+        buffer,
+        nativeFaceCounts: parsed.nativeFaceCounts,
+        cachedObject: parsed.root,
+        updatedAt: Date.now(),
+      });
+      setSceneState((prev) => {
+        disposeObjectResources(prev.rootObject);
+        return { rootObject: parsed.root, bounds: nextBounds };
+      });
+      setDoc(createInitialAnnotationDocument(file.name, false));
+      setViewLabel("User");
+      setFrameTrigger((c) => c + 1);
+      setStatusMessage(
+        `Loaded ${file.name}. Click mesh to place landmarks or Seed Template to auto-fit bounds.`,
+      );
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Failed to parse 3D model.");
+    }
   }, []);
 
   async function handleModelUpload(event: ChangeEvent<HTMLInputElement>) {
@@ -377,10 +453,10 @@ export function AnnotateWorkspace() {
           </div>
 
           <label className="cursor-pointer rounded bg-[#282828] px-2 py-1 hover:bg-[#383838]">
-            Load GLB
+            Load 3D
             <input
               type="file"
-              accept=".glb,.gltf"
+              accept=".glb,.gltf,.obj"
               onChange={(e) => void handleModelUpload(e)}
               className="sr-only"
             />
@@ -572,10 +648,26 @@ export function AnnotateWorkspace() {
               <button
                 type="button"
                 onClick={() =>
-                  setDoc((prev) => ({
-                    ...prev,
-                    landmarks: mirrorLeftToRight(prev.landmarks, symmetryCenterX),
-                  }))
+                  setDoc((prev) => {
+                    const nextLandmarks = mirrorLeftToRight(prev.landmarks, symmetryCenterX);
+                    const nextJoints = { ...prev.joints };
+                    for (const link of CANONICAL_JOINT_PARENTS) {
+                      const lm = nextLandmarks[link.id];
+                      if (lm) {
+                        nextJoints[link.id] = {
+                          id: link.id,
+                          parent: link.parent,
+                          head: [...lm.xyz],
+                          rollDeg: prev.joints[link.id]?.rollDeg ?? 0,
+                        };
+                      }
+                    }
+                    return {
+                      ...prev,
+                      landmarks: nextLandmarks,
+                      joints: nextJoints,
+                    };
+                  })
                 }
                 className="rounded border border-emerald-700 bg-emerald-950/50 px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-emerald-900/50"
               >
@@ -841,7 +933,7 @@ export function AnnotateWorkspace() {
       {dragActive ? (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-4 border-dashed border-[#4772b3] bg-[#1e2c42]/45 backdrop-blur-sm">
           <p className="rounded bg-[#1d1d1d]/95 px-5 py-3 text-sm font-semibold text-[#e5e5e5] shadow-xl">
-            Drop .glb or .gltf model to annotate landmarks, joints &amp; weights
+            Drop .glb, .gltf, or .obj model to annotate landmarks, joints &amp; weights
           </p>
         </div>
       ) : null}

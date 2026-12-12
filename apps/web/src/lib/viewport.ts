@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 
 export type ShadingMode =
   | "shaded"
@@ -21,6 +23,18 @@ export type RepairOpName =
   | "fill_small_holes"
   | "fix_winding";
 
+export interface NativeFaceCounts {
+  triangles: number;
+  quads: number;
+  ngons: number;
+}
+
+export interface DefectHotspot {
+  center: [number, number, number];
+  radius: number;
+  count: number;
+}
+
 export interface ViewportIssue {
   code: string;
   severity: "error" | "warn" | "info";
@@ -33,6 +47,7 @@ export interface ViewportIssue {
   highlightColor?: string;
   focusCenter?: [number, number, number];
   focusRadius?: number;
+  hotspots?: DefectHotspot[];
 }
 
 export interface RigReadinessSummary {
@@ -43,6 +58,10 @@ export interface RigReadinessSummary {
 export interface MeshStats {
   vertexCount: number;
   triangleCount: number;
+  quadCount: number;
+  ngonCount: number;
+  edgeCount: number;
+  nativeFaceCounts: NativeFaceCounts | null;
   meshCount: number;
   bboxMin: [number, number, number];
   bboxMax: [number, number, number];
@@ -408,9 +427,168 @@ function isStrayLooseShell(compFaces: number, maxCompFaces: number): boolean {
   return compFaces < maxScrapFaces;
 }
 
+export function parseObjFaceCounts(objText: string): NativeFaceCounts {
+  let triangles = 0;
+  let quads = 0;
+  let ngons = 0;
+  const lines = objText.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith("f ") && !line.startsWith("f\t")) continue;
+    const parts = line.slice(1).trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 3) {
+      triangles += 1;
+    } else if (parts.length === 4) {
+      quads += 1;
+    } else if (parts.length >= 5) {
+      ngons += 1;
+    }
+  }
+  return { triangles, quads, ngons };
+}
+
+export async function parseLocalModelBuffer(
+  buffer: ArrayBuffer,
+  filename: string,
+): Promise<{
+  root: THREE.Object3D;
+  format: string;
+  nativeFaceCounts?: NativeFaceCounts;
+}> {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".obj")) {
+    const text = new TextDecoder().decode(buffer);
+    const nativeFaceCounts = parseObjFaceCounts(text);
+    const objLoader = new OBJLoader();
+    const group = objLoader.parse(text);
+    group.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.geometry instanceof THREE.BufferGeometry) {
+        if (!child.geometry.getAttribute("normal")) {
+          child.geometry.computeVertexNormals();
+        }
+        if (
+          !child.material ||
+          (Array.isArray(child.material) && child.material.length === 0)
+        ) {
+          child.material = new THREE.MeshStandardMaterial({
+            color: 0xc4c4c4,
+            roughness: 0.55,
+            metalness: 0.08,
+          });
+        }
+      }
+    });
+    return { root: group, format: "obj", nativeFaceCounts };
+  }
+
+  if (!lower.endsWith(".glb") && !lower.endsWith(".gltf")) {
+    throw new Error("Supported browser formats: .glb, .gltf, and .obj.");
+  }
+
+  const ext = lower.endsWith(".gltf") ? "gltf" : "glb";
+  const loader = new GLTFLoader();
+  return await new Promise((resolve, reject) => {
+    loader.parse(
+      buffer,
+      "",
+      (gltf) => resolve({ root: gltf.scene, format: ext }),
+      (err) => reject(err instanceof Error ? err : new Error("Failed to parse GLB/GLTF file.")),
+    );
+  });
+}
+
+export function clusterDefectHotspots(
+  coordArrays: number[][],
+  mergeRadius: number,
+  maxHotspots = 24,
+): DefectHotspot[] {
+  const clusters: Array<{
+    sumX: number;
+    sumY: number;
+    sumZ: number;
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
+    count: number;
+  }> = [];
+
+  const mergeSq = Math.max(mergeRadius * mergeRadius, 1e-6);
+  for (const arr of coordArrays) {
+    for (let i = 0; i + 2 < arr.length; i += 3) {
+      const x = arr[i] ?? 0;
+      const y = arr[i + 1] ?? 0;
+      const z = arr[i + 2] ?? 0;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+
+      let matched: (typeof clusters)[number] | undefined;
+      for (const c of clusters) {
+        const cx = c.sumX / c.count;
+        const cy = c.sumY / c.count;
+        const cz = c.sumZ / c.count;
+        const dx = x - cx;
+        const dy = y - cy;
+        const dz = z - cz;
+        if (dx * dx + dy * dy + dz * dz <= mergeSq) {
+          matched = c;
+          break;
+        }
+      }
+
+      if (matched) {
+        matched.sumX += x;
+        matched.sumY += y;
+        matched.sumZ += z;
+        matched.count += 1;
+        if (x < matched.minX) matched.minX = x;
+        if (y < matched.minY) matched.minY = y;
+        if (z < matched.minZ) matched.minZ = z;
+        if (x > matched.maxX) matched.maxX = x;
+        if (y > matched.maxY) matched.maxY = y;
+        if (z > matched.maxZ) matched.maxZ = z;
+      } else if (clusters.length < 96) {
+        clusters.push({
+          sumX: x,
+          sumY: y,
+          sumZ: z,
+          minX: x,
+          minY: y,
+          minZ: z,
+          maxX: x,
+          maxY: y,
+          maxZ: z,
+          count: 1,
+        });
+      }
+    }
+  }
+
+  const maxRadius = Math.max(mergeRadius * 1.4, 0.12);
+  return clusters
+    .map((c) => {
+      const cx = c.sumX / c.count;
+      const cy = c.sumY / c.count;
+      const cz = c.sumZ / c.count;
+      const halfDiag = 0.5 * Math.hypot(c.maxX - c.minX, c.maxY - c.minY, c.maxZ - c.minZ);
+      return {
+        center: [cx, cy, cz] as [number, number, number],
+        radius: Math.min(Math.max(halfDiag, 0.025), maxRadius),
+        count: c.count,
+      };
+    })
+    .sort((a, b) => b.count - a.count)
+    .slice(0, maxHotspots);
+}
+
 export function inspectThreeObject(
   root: THREE.Object3D,
-  meta: { format: string; fileSizeBytes: number | null },
+  meta: {
+    format: string;
+    fileSizeBytes: number | null;
+    nativeFaceCounts?: NativeFaceCounts | null;
+  },
 ): MeshStats {
   root.updateMatrixWorld(true);
   const box = new THREE.Box3();
@@ -480,6 +658,7 @@ export function inspectThreeObject(
   let boundaryEdges = 0;
   let duplicateVerts = 0;
   let looseShells = 0;
+  let edgeCount = 0;
 
   const degenPoints: number[] = [];
   const degenEdges: number[] = [];
@@ -591,6 +770,8 @@ export function inspectThreeObject(
         }
       }
 
+      edgeCount += edgeCounts.size;
+
       for (const rec of edgeCounts.values()) {
         if (rec.count === 1) {
           boundaryEdges += 1;
@@ -661,6 +842,12 @@ export function inspectThreeObject(
     }
   }
 
+  const modelRadius = Math.max(
+    Math.hypot(dimensions[0], dimensions[1], dimensions[2]) * 0.5,
+    0.25,
+  );
+  const clusterRadius = Math.max(modelRadius * 0.14, 0.06);
+
   const issues: ViewportIssue[] = [];
   let deductions = 0;
 
@@ -675,6 +862,7 @@ export function inspectThreeObject(
     deductions += 100;
   }
   if (nonManifoldEdges > 0) {
+    const hotspots = clusterDefectHotspots([nmEdges, nmPoints], clusterRadius);
     const bounds = computeFocusBounds(nmEdges, nmPoints);
     issues.push({
       code: "NON_MANIFOLD_EDGES",
@@ -684,13 +872,15 @@ export function inspectThreeObject(
       highlightEdges: nmEdges,
       highlightPoints: nmPoints,
       highlightColor: ISSUE_COLORS.NON_MANIFOLD_EDGES,
-      focusCenter: bounds?.center,
-      focusRadius: bounds?.radius,
+      focusCenter: hotspots[0]?.center ?? bounds?.center,
+      focusRadius: hotspots[0]?.radius ?? bounds?.radius,
+      hotspots,
       message: `${nonManifoldEdges} non-manifold edge(s) shared by >2 triangles.`,
     });
     deductions += 25;
   }
   if (degenerateFaces > 0) {
+    const hotspots = clusterDefectHotspots([degenTris, degenPoints], clusterRadius);
     const bounds = computeFocusBounds(degenTris, degenPoints);
     issues.push({
       code: "DEGENERATE_FACES",
@@ -701,8 +891,9 @@ export function inspectThreeObject(
       highlightEdges: degenEdges,
       highlightPoints: degenPoints,
       highlightColor: ISSUE_COLORS.DEGENERATE_FACES,
-      focusCenter: bounds?.center,
-      focusRadius: bounds?.radius,
+      focusCenter: hotspots[0]?.center ?? bounds?.center,
+      focusRadius: hotspots[0]?.radius ?? bounds?.radius,
+      hotspots,
       message: `${degenerateFaces} zero-area or degenerate triangle(s) detected.`,
     });
     deductions += 15;
@@ -718,6 +909,7 @@ export function inspectThreeObject(
     deductions += 5;
   }
   if (boundaryEdges > 0) {
+    const hotspots = clusterDefectHotspots([boundaryEdgesBuf], clusterRadius);
     const bounds = computeFocusBounds(boundaryEdgesBuf);
     issues.push({
       code: "OPEN_BOUNDARIES",
@@ -726,13 +918,15 @@ export function inspectThreeObject(
       repairOp: "fill_small_holes",
       highlightEdges: boundaryEdgesBuf,
       highlightColor: ISSUE_COLORS.OPEN_BOUNDARIES,
-      focusCenter: bounds?.center,
-      focusRadius: bounds?.radius,
+      focusCenter: hotspots[0]?.center ?? bounds?.center,
+      focusRadius: hotspots[0]?.radius ?? bounds?.radius,
+      hotspots,
       message: `${boundaryEdges} open boundary edge(s) detected.`,
     });
     deductions += 10;
   }
   if (duplicateVerts > 0) {
+    const hotspots = clusterDefectHotspots([dupPoints], clusterRadius);
     const bounds = computeFocusBounds(dupPoints);
     issues.push({
       code: "DUPLICATE_VERTICES",
@@ -741,13 +935,15 @@ export function inspectThreeObject(
       repairOp: "merge_duplicates",
       highlightPoints: dupPoints,
       highlightColor: ISSUE_COLORS.DUPLICATE_VERTICES,
-      focusCenter: bounds?.center,
-      focusRadius: bounds?.radius,
+      focusCenter: hotspots[0]?.center ?? bounds?.center,
+      focusRadius: hotspots[0]?.radius ?? bounds?.radius,
+      hotspots,
       message: `${duplicateVerts} coincident duplicate vertex/vertices detected.`,
     });
     deductions += 10;
   }
   if (looseShells > 0) {
+    const hotspots = clusterDefectHotspots([looseTris], clusterRadius);
     const bounds = computeFocusBounds(looseTris);
     issues.push({
       code: "LOOSE_PARTS",
@@ -756,8 +952,9 @@ export function inspectThreeObject(
       repairOp: "drop_loose_parts",
       highlightTriangles: looseTris,
       highlightColor: ISSUE_COLORS.LOOSE_PARTS,
-      focusCenter: bounds?.center,
-      focusRadius: bounds?.radius,
+      focusCenter: hotspots[0]?.center ?? bounds?.center,
+      focusRadius: hotspots[0]?.radius ?? bounds?.radius,
+      hotspots,
       message: `${looseShells} stray loose shard(s) detected inside geometry.`,
     });
     deductions += 10;
@@ -808,9 +1005,17 @@ export function inspectThreeObject(
         ? "needs_repair"
         : "ready";
 
+  const nativeCounts = meta.nativeFaceCounts ?? null;
+  const resolvedEdgeCount =
+    edgeCount > 0 || triangleCount === 0 ? edgeCount : Math.round(triangleCount * 1.5);
+
   return {
     vertexCount,
     triangleCount,
+    quadCount: nativeCounts?.quads ?? 0,
+    ngonCount: nativeCounts?.ngons ?? 0,
+    edgeCount: resolvedEdgeCount,
+    nativeFaceCounts: nativeCounts,
     meshCount,
     bboxMin,
     bboxMax,
