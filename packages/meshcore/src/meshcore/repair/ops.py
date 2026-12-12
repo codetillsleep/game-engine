@@ -566,6 +566,9 @@ def fill_small_holes(
     new_faces: list[list[int]] = []
     filled_loops = 0
 
+    def _tri_area(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray) -> float:
+        return float(0.5 * np.linalg.norm(np.cross(p1 - p0, p2 - p0)))
+
     for loop in adj.boundary_loops:
         k = len(loop)
         if not (3 <= k <= max_hole_edges):
@@ -575,10 +578,26 @@ def fill_small_holes(
             continue
 
         if k == 3:
+            p0 = np.asarray(verts_list[loop[1]], dtype=np.float64)
+            p1 = np.asarray(verts_list[loop[0]], dtype=np.float64)
+            p2 = np.asarray(verts_list[loop[2]], dtype=np.float64)
+            if _tri_area(p0, p1, p2) <= 1e-12:
+                continue
             # Traverse (v1, v0) opposite boundary (v0, v1) -> outward CCW triangle.
             new_faces.append([loop[1], loop[0], loop[2]])
         else:
             center = np.mean(np.asarray([verts_list[vi] for vi in loop], dtype=np.float64), axis=0)
+            fan_valid = all(
+                _tri_area(
+                    center,
+                    np.asarray(verts_list[loop[(i + 1) % k]], dtype=np.float64),
+                    np.asarray(verts_list[loop[i]], dtype=np.float64),
+                )
+                > 1e-12
+                for i in range(k)
+            )
+            if not fan_valid:
+                continue
             c_idx = len(verts_list)
             verts_list.append([float(center[0]), float(center[1]), float(center[2])])
             old_map.append(-1)

@@ -226,3 +226,33 @@ def test_decimate_to_budget_within_hausdorff_threshold() -> None:
         f"MEASURED_HAUSDORFF sphere_ratio={res_sphere.hausdorff_ratio:.6f} "
         f"torus_ratio={res_torus.hausdorff_ratio:.6f}"
     )
+
+
+def test_fill_small_holes_skips_collinear_slit_loop() -> None:
+    slit_verts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.5, -1.0, 0.0],
+            [0.5, 0.0, 1.0],
+        ]
+    )
+    slit_faces = np.array(
+        [
+            [3, 0, 5],
+            [0, 4, 5],
+            [2, 3, 5],
+            [4, 2, 5],
+            [0, 3, 1],
+            [1, 3, 2],
+            [0, 2, 4],
+        ]
+    )
+    mesh = _canonical_from_arrays(slit_verts, slit_faces)
+
+    repaired, entry = fill_small_holes(mesh, max_hole_edges=8)
+    assert entry.applied is False
+    assert repaired.faces.shape[0] == 7
+    assert analyze_mesh(repaired).topology.degenerate_face_count == 0

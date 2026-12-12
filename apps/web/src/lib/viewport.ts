@@ -318,6 +318,30 @@ function posKey(x: number, y: number, z: number, scale = 1e4): string {
   return `${Math.round(x * scale)},${Math.round(y * scale)},${Math.round(z * scale)}`;
 }
 
+function triangleArea(
+  va: [number, number, number],
+  vb: [number, number, number],
+  vc: [number, number, number],
+): number {
+  const abx = vb[0] - va[0];
+  const aby = vb[1] - va[1];
+  const abz = vb[2] - va[2];
+  const acx = vc[0] - va[0];
+  const acy = vc[1] - va[1];
+  const acz = vc[2] - va[2];
+  const cx = aby * acz - abz * acy;
+  const cy = abz * acx - abx * acz;
+  const cz = abx * acy - aby * acx;
+  return 0.5 * Math.hypot(cx, cy, cz);
+}
+
+function isStrayLooseShell(compFaces: number, maxCompFaces: number): boolean {
+  if (maxCompFaces <= 1) return false;
+  const ratioCutoff = Math.max(2, Math.ceil(maxCompFaces * 0.02));
+  const maxScrapFaces = Math.min(ratioCutoff, 100);
+  return compFaces < maxScrapFaces;
+}
+
 export function inspectThreeObject(
   root: THREE.Object3D,
   meta: { format: string; fileSizeBytes: number | null },
@@ -447,6 +471,7 @@ export function inspectThreeObject(
 
       const edgeCounts = new Map<string, { count: number; ua: number; ub: number }>();
       const canonTriAdj = new Map<number, number[]>();
+      const isDegen = new Uint8Array(triLen);
 
       for (let t = 0; t < triLen; t += 1) {
         const ia = getIdx(t, 0);
@@ -465,6 +490,7 @@ export function inspectThreeObject(
         const area = 0.5 * cross.length();
 
         if (ca === cb || cb === cc || ca === cc || area <= 1e-10) {
+          isDegen[t] = 1;
           degenerateFaces += 1;
           pushWorldPoint(degenPoints, pos, ia, meshObj.matrixWorld, tmpA);
           pushWorldEdge(degenEdges, pos, ia, ib, meshObj.matrixWorld, tmpA, tmpB);
@@ -511,11 +537,11 @@ export function inspectThreeObject(
         }
       }
 
-      // Single-mesh disconnected shell check
+      // Single-mesh stray loose shard check (ignores degenerate faces and multi-part body/clothing shells)
       const triComp = new Int32Array(triLen).fill(-1);
       const compCounts: number[] = [];
       for (let start = 0; start < triLen; start += 1) {
-        if (triComp[start] !== -1) continue;
+        if (isDegen[start] || triComp[start] !== -1) continue;
         const cid = compCounts.length;
         let size = 0;
         const queue: number[] = [start];
@@ -529,7 +555,7 @@ export function inspectThreeObject(
           for (const cv of [ca, cb, cc]) {
             const adjTris = canonTriAdj.get(cv) ?? [];
             for (const nxt of adjTris) {
-              if (triComp[nxt] === -1) {
+              if (!isDegen[nxt] && triComp[nxt] === -1) {
                 triComp[nxt] = cid;
                 queue.push(nxt);
               }
@@ -540,26 +566,29 @@ export function inspectThreeObject(
       }
 
       if (compCounts.length > 1) {
-        looseShells += compCounts.length - 1;
-        let mainComp = 0;
-        for (let ci = 1; ci < compCounts.length; ci += 1) {
-          if ((compCounts[ci] ?? 0) > (compCounts[mainComp] ?? 0)) {
-            mainComp = ci;
+        const maxCompFaces = compCounts.reduce((m, c) => (c > m ? c : m), 0);
+        const strayCompIds = new Set<number>();
+        for (let ci = 0; ci < compCounts.length; ci += 1) {
+          if (isStrayLooseShell(compCounts[ci] ?? 0, maxCompFaces)) {
+            strayCompIds.add(ci);
           }
         }
-        for (let t = 0; t < triLen; t += 1) {
-          if (triComp[t] !== mainComp && triComp[t] !== -1) {
-            pushWorldTriangle(
-              looseTris,
-              pos,
-              getIdx(t, 0),
-              getIdx(t, 1),
-              getIdx(t, 2),
-              meshObj.matrixWorld,
-              tmpA,
-              tmpB,
-              tmpC,
-            );
+        if (strayCompIds.size > 0) {
+          looseShells += strayCompIds.size;
+          for (let t = 0; t < triLen; t += 1) {
+            if (strayCompIds.has(triComp[t] ?? -1)) {
+              pushWorldTriangle(
+                looseTris,
+                pos,
+                getIdx(t, 0),
+                getIdx(t, 1),
+                getIdx(t, 2),
+                meshObj.matrixWorld,
+                tmpA,
+                tmpB,
+                tmpC,
+              );
+            }
           }
         }
       }
@@ -663,7 +692,7 @@ export function inspectThreeObject(
       highlightColor: ISSUE_COLORS.LOOSE_PARTS,
       focusCenter: bounds?.center,
       focusRadius: bounds?.radius,
-      message: `${looseShells} disconnected loose shell(s) detected inside geometry.`,
+      message: `${looseShells} stray loose shard(s) detected inside geometry.`,
     });
     deductions += 10;
   }
@@ -1212,16 +1241,23 @@ function repairBufferGeometry(
       comps.push(members);
     }
     if (comps.length > 1) {
-      let bestIdx = 0;
-      for (let i = 1; i < comps.length; i += 1) {
-        if ((comps[i]?.length ?? 0) > (comps[bestIdx]?.length ?? 0)) {
-          bestIdx = i;
+      const maxCompFaces = comps.reduce((m, c) => (c.length > m ? c.length : m), 0);
+      const keepSet = new Set<number>();
+      let droppedComps = 0;
+      for (const members of comps) {
+        if (isStrayLooseShell(members.length, maxCompFaces)) {
+          droppedComps += 1;
+        } else {
+          for (const ti of members) {
+            keepSet.add(ti);
+          }
         }
       }
-      const keepSet = new Set(comps[bestIdx] ?? []);
-      const droppedTris = tris.length - keepSet.size;
-      tris = tris.filter((_tri, idx) => keepSet.has(idx));
-      changes.push(`Removed ${comps.length - 1} loose part shell(s) (${droppedTris} tris).`);
+      if (droppedComps > 0 && keepSet.size > 0) {
+        const droppedTris = tris.length - keepSet.size;
+        tris = tris.filter((_tri, idx) => keepSet.has(idx));
+        changes.push(`Removed ${droppedComps} stray loose shard(s) (${droppedTris} tris).`);
+      }
     }
   }
 
@@ -1294,46 +1330,91 @@ function repairBufferGeometry(
           const o0 = canonToOrigVert[loop[0] as number] ?? 0;
           const o1 = canonToOrigVert[loop[1] as number] ?? 0;
           const o2 = canonToOrigVert[loop[2] as number] ?? 0;
-          tris.push([o1, o0, o2]);
+          const va = verts[o1];
+          const vb = verts[o0];
+          const vc = verts[o2];
+          if (
+            o0 !== o1 &&
+            o1 !== o2 &&
+            o0 !== o2 &&
+            va &&
+            vb &&
+            vc &&
+            triangleArea(va, vb, vc) > 1e-10
+          ) {
+            tris.push([o1, o0, o2]);
+            filled += 1;
+          }
         } else {
           const origLoop = loop.map((ci) => canonToOrigVert[ci] ?? 0);
-          const base = verts.length;
           const cx =
             loop.reduce((acc, ci) => acc + (canonVerts[ci]?.[0] ?? 0), 0) / loop.length;
           const cy =
             loop.reduce((acc, ci) => acc + (canonVerts[ci]?.[1] ?? 0), 0) / loop.length;
           const cz =
             loop.reduce((acc, ci) => acc + (canonVerts[ci]?.[2] ?? 0), 0) / loop.length;
-          verts.push([cx, cy, cz]);
+          const center: [number, number, number] = [cx, cy, cz];
 
-          if (uvs) {
-            const avgU =
-              origLoop.reduce((acc, vi) => acc + (uvs?.[vi]?.[0] ?? 0), 0) / origLoop.length;
-            const avgV =
-              origLoop.reduce((acc, vi) => acc + (uvs?.[vi]?.[1] ?? 0), 0) / origLoop.length;
-            uvs.push([avgU, avgV]);
-          }
-          if (colors) {
-            const avgR =
-              origLoop.reduce((acc, vi) => acc + (colors?.[vi]?.[0] ?? 1), 0) / origLoop.length;
-            const avgG =
-              origLoop.reduce((acc, vi) => acc + (colors?.[vi]?.[1] ?? 1), 0) / origLoop.length;
-            const avgB =
-              origLoop.reduce((acc, vi) => acc + (colors?.[vi]?.[2] ?? 1), 0) / origLoop.length;
-            colors.push([avgR, avgG, avgB]);
-          }
-
+          let allFanValid = true;
           for (let li = 0; li < origLoop.length; li += 1) {
             const u = origLoop[li] as number;
             const v = origLoop[(li + 1) % origLoop.length] as number;
-            tris.push([base, v, u]);
+            const vu = verts[u];
+            const vv = verts[v];
+            if (u === v || !vu || !vv || triangleArea(center, vv, vu) <= 1e-10) {
+              allFanValid = false;
+              break;
+            }
+          }
+
+          if (allFanValid) {
+            const base = verts.length;
+            verts.push(center);
+
+            if (uvs) {
+              const avgU =
+                origLoop.reduce((acc, vi) => acc + (uvs?.[vi]?.[0] ?? 0), 0) / origLoop.length;
+              const avgV =
+                origLoop.reduce((acc, vi) => acc + (uvs?.[vi]?.[1] ?? 0), 0) / origLoop.length;
+              uvs.push([avgU, avgV]);
+            }
+            if (colors) {
+              const avgR =
+                origLoop.reduce((acc, vi) => acc + (colors?.[vi]?.[0] ?? 1), 0) / origLoop.length;
+              const avgG =
+                origLoop.reduce((acc, vi) => acc + (colors?.[vi]?.[1] ?? 1), 0) / origLoop.length;
+              const avgB =
+                origLoop.reduce((acc, vi) => acc + (colors?.[vi]?.[2] ?? 1), 0) / origLoop.length;
+              colors.push([avgR, avgG, avgB]);
+            }
+
+            for (let li = 0; li < origLoop.length; li += 1) {
+              const u = origLoop[li] as number;
+              const v = origLoop[(li + 1) % origLoop.length] as number;
+              tris.push([base, v, u]);
+            }
+            filled += 1;
           }
         }
-        filled += 1;
       }
     }
     if (filled > 0) {
       changes.push(`Filled ${filled} small open boundary loop(s).`);
+    }
+  }
+
+  if (ops.has("drop_degenerate") && tris.length > 0) {
+    const beforePost = tris.length;
+    tris = tris.filter(([a, b, c]) => {
+      if (a === b || b === c || a === c) return false;
+      const va = verts[a];
+      const vb = verts[b];
+      const vc = verts[c];
+      return Boolean(va && vb && vc && triangleArea(va, vb, vc) > 1e-10);
+    });
+    const droppedPost = beforePost - tris.length;
+    if (droppedPost > 0) {
+      changes.push(`Dropped ${droppedPost} post-repair degenerate triangle(s).`);
     }
   }
 

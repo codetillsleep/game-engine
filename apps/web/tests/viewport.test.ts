@@ -297,4 +297,96 @@ describe("mesh inspector and procedural shading textures", () => {
     }
     expect(vol6).toBeGreaterThan(0.9);
   });
+
+  it("preserves large multi-part body shells while dropping only tiny stray loose shards", () => {
+    const appendGeom = (
+      targetPos: number[],
+      targetIdx: number[],
+      g: THREE.BufferGeometry,
+      offsetY: number,
+    ): number => {
+      const p = g.getAttribute("position");
+      const idx = g.getIndex();
+      const base = targetPos.length / 3;
+      for (let i = 0; i < p.count; i += 1) {
+        targetPos.push(p.getX(i), p.getY(i) + offsetY, p.getZ(i));
+      }
+      const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(p.count / 3);
+      for (let t = 0; t < triCount; t += 1) {
+        targetIdx.push(
+          base + (idx ? idx.getX(t * 3) : t * 3),
+          base + (idx ? idx.getX(t * 3 + 1) : t * 3 + 1),
+          base + (idx ? idx.getX(t * 3 + 2) : t * 3 + 2),
+        );
+      }
+      return triCount;
+    };
+
+    const positions: number[] = [];
+    const indices: number[] = [];
+    const upper = new THREE.SphereGeometry(0.35, 14, 12);
+    const lower = new THREE.SphereGeometry(0.3, 12, 10);
+    const upperTris = appendGeom(positions, indices, upper, 1.2);
+    const lowerTris = appendGeom(positions, indices, lower, 0.35);
+    upper.dispose();
+    lower.dispose();
+
+    // Add 1 stray 1-triangle floating shard
+    const shardBase = positions.length / 3;
+    positions.push(2.0, 2.0, 2.0, 2.1, 2.0, 2.0, 2.0, 2.1, 2.0);
+    indices.push(shardBase, shardBase + 1, shardBase + 2);
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geom.setIndex(indices);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const before = inspectThreeObject(mesh, { format: "glb", fileSizeBytes: null });
+    const looseBefore = before.issues.find((i) => i.code === "LOOSE_PARTS");
+    expect(looseBefore?.count).toBe(1);
+
+    const { repairedRoot } = applyClientSideRepair(mesh, ["drop_loose_parts"]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.triangleCount).toBe(upperTris + lowerTris);
+    expect(after.issues.map((i) => i.code)).not.toContain("LOOSE_PARTS");
+  });
+
+  it("skips collinear slit holes in fill_small_holes instead of creating degenerate triangles", () => {
+    const geom = new THREE.BufferGeometry();
+    // 6-vertex, 7-triangle closed shell whose ONLY open boundary is the 3-edge collinear slit (0-2-1)
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0, // 0
+          0.5, 0, 0, // 1
+          1, 0, 0, // 2
+          0.5, 1, 0, // 3
+          0.5, -1, 0, // 4
+          0.5, 0, 1, // 5
+        ]),
+        3,
+      ),
+    );
+    geom.setIndex([
+      3, 0, 5,
+      0, 4, 5,
+      2, 3, 5,
+      4, 2, 5,
+      0, 3, 1,
+      1, 3, 2,
+      0, 2, 4,
+    ]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot, changes } = applyClientSideRepair(mesh, [
+      "drop_degenerate",
+      "fill_small_holes",
+    ]);
+    expect(changes).toEqual([]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.issues.map((i) => i.code)).not.toContain("DEGENERATE_FACES");
+    expect(after.issues.map((i) => i.code)).not.toContain("LOOSE_PARTS");
+    expect(after.triangleCount).toBe(7);
+  });
 });
