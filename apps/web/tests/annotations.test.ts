@@ -9,6 +9,7 @@ import {
   paintMeshWeights,
   parseAnnotationDocument,
   runAnnotationQaChecks,
+  seedLandmarksForBounds,
   serializeAnnotationDocument,
 } from "../src/lib/annotations";
 
@@ -86,5 +87,36 @@ describe("PRD 5.3/5.4 annotation data helpers and QA checks", () => {
     const roundtrip = parseAnnotationDocument(serializeAnnotationDocument(doc));
     expect(roundtrip.assetName).toBe("Painted");
     expect(runAnnotationQaChecks(roundtrip).passed).toBe(true);
+  });
+
+  it("seeds canonical 22 landmarks scaled cleanly inside arbitrary mesh bounds", () => {
+    const min: [number, number, number] = [-0.33, -0.5, -0.09];
+    const max: [number, number, number] = [0.33, 0.58, 0.09];
+    const seeded = seedLandmarksForBounds("Untitled.glb", min, max);
+    expect(seeded.assetName).toBe("Untitled.glb");
+    expect(Object.keys(seeded.landmarks)).toHaveLength(22);
+
+    for (const spec of CANONICAL_HUMANOID_LANDMARKS) {
+      const lm = seeded.landmarks[spec.id];
+      const joint = seeded.joints[spec.id];
+      expect(lm).toBeDefined();
+      expect(joint).toBeDefined();
+      expect(lm!.xyz[0]).toBeGreaterThanOrEqual(min[0] - 1e-4);
+      expect(lm!.xyz[0]).toBeLessThanOrEqual(max[0] + 1e-4);
+      expect(lm!.xyz[1]).toBeGreaterThanOrEqual(min[1] - 1e-4);
+      expect(lm!.xyz[1]).toBeLessThanOrEqual(max[1] + 1e-4);
+      expect(lm!.xyz[2]).toBeGreaterThanOrEqual(min[2] - 1e-4);
+      expect(lm!.xyz[2]).toBeLessThanOrEqual(max[2] + 1e-4);
+      expect(joint!.head).toEqual(lm!.xyz);
+    }
+
+    const qa = runAnnotationQaChecks(seeded, 0);
+    expect(qa.passed).toBe(true);
+    expect(qa.maxSymmetryErrorM).toBeCloseTo(0, 4);
+  });
+
+  it("mirrors landmarks around an off-center symmetry plane", () => {
+    const mirrored = mirrorLandmarkPosition([1.25, 0.5, 0.1], 1.0);
+    expect(mirrored).toEqual([0.75, 0.5, 0.1]);
   });
 });

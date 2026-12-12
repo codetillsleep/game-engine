@@ -2,15 +2,16 @@ import Link from "next/link";
 
 export default function HomePage() {
   return (
-    <main className="mx-auto flex min-h-screen max-w-4xl flex-col justify-center gap-6 px-6 py-16">
+    <main className="mx-auto flex min-h-screen max-w-5xl flex-col justify-center gap-6 px-6 py-16">
       <div className="space-y-2">
-        <p className="text-xs font-semibold uppercase tracking-widest text-neutral-400">
-          Phase 1 Foundation
-        </p>
+        <span className="inline-flex items-center rounded-full border border-emerald-700/70 bg-emerald-950/50 px-3 py-1 text-[11px] font-semibold uppercase tracking-widest text-emerald-300">
+          Phase 1 &amp; 2 Complete
+        </span>
         <h1 className="text-3xl font-bold tracking-tight">AI 3D Platform</h1>
         <p className="max-w-2xl text-sm text-neutral-300">
-          Upload, analyze, repair, auto-rig, animate, and export 3D models. Open
-          the persistent 3D viewport or sign in to manage your projects.
+          Inspect geometry and topology in a Blender-style 3D viewport, run non-destructive
+          mesh repairs, annotate 22 humanoid landmarks and skin weights, and manage
+          org-scoped 3D projects.
         </p>
       </div>
 
@@ -20,6 +21,12 @@ export default function HomePage() {
           className="rounded-md bg-sky-500 px-4 py-2 text-sm font-semibold text-neutral-950 hover:bg-sky-400"
         >
           Open 3D Viewport
+        </Link>
+        <Link
+          href="/annotate"
+          className="rounded-md border border-emerald-600/80 bg-emerald-950/50 px-4 py-2 text-sm font-semibold text-emerald-200 hover:bg-emerald-900/50"
+        >
+          Annotation Studio
         </Link>
         <Link
           href="/projects"
@@ -41,21 +48,37 @@ export default function HomePage() {
         </Link>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="rounded-lg border border-neutral-800 bg-neutral-900/60 p-4">
-          <h2 className="text-sm font-semibold">Projects Workspace</h2>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Link
+          href="/viewer"
+          className="rounded-lg border border-neutral-800 bg-neutral-900/60 p-4 transition hover:border-sky-600/70 hover:bg-neutral-900"
+        >
+          <h2 className="text-sm font-semibold text-neutral-100">Blender 3D Viewport</h2>
           <p className="mt-1 text-xs text-neutral-400">
-            Org-scoped CRUD, search, sort, 24/page cursor pagination, and 30-day
-            soft-delete restore.
+            MMB/Shift+MMB navigation, 1/3/7/5 views, X-Ray &amp; wireframe overlays,
+            precise 3D defect pins, floor grounding, and non-destructive Auto-fix.
           </p>
-        </div>
-        <div className="rounded-lg border border-neutral-800 bg-neutral-900/60 p-4">
-          <h2 className="text-sm font-semibold">3D R3F Viewport</h2>
+        </Link>
+        <Link
+          href="/annotate"
+          className="rounded-lg border border-neutral-800 bg-neutral-900/60 p-4 transition hover:border-emerald-600/70 hover:bg-neutral-900"
+        >
+          <h2 className="text-sm font-semibold text-neutral-100">Annotation Studio</h2>
           <p className="mt-1 text-xs text-neutral-400">
-            Orbit/pan/zoom, auto-frame, turntable, 6 shading modes, grid/axes/bbox,
-            inspector, and adaptive LOD.
+            Bounds-fitted 22 humanoid landmarks, L→R symmetry mirroring, skeleton
+            joint rolls, K&le;4 skin weight painting, and automated QA export.
           </p>
-        </div>
+        </Link>
+        <Link
+          href="/projects"
+          className="rounded-lg border border-neutral-800 bg-neutral-900/60 p-4 transition hover:border-neutral-600 hover:bg-neutral-900"
+        >
+          <h2 className="text-sm font-semibold text-neutral-100">Projects &amp; AI Pipeline</h2>
+          <p className="mt-1 text-xs text-neutral-400">
+            Org-scoped CRUD, search/sort/pagination, immutable asset versions, mesh
+            classification, pose/up-axis detection, and landmarks API.
+          </p>
+        </Link>
       </div>
     </main>
   );

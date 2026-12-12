@@ -348,3 +348,114 @@ export function triggerAssetRepair(
     body: input,
   });
 }
+
+export type AssetClassName =
+  | "humanoid"
+  | "stylized_humanoid"
+  | "quadruped"
+  | "creature"
+  | "prop"
+  | "vehicle"
+  | "environment"
+  | "unknown";
+
+export interface LandmarkPointOut {
+  id: string;
+  xyz: [number, number, number];
+  confidence: number;
+  method: string;
+}
+
+export interface PoseSummaryOut {
+  pose: string;
+  pose_confidence: number;
+  up_axis: string;
+  up_axis_confidence: number;
+  facing: string;
+  facing_confidence: number;
+}
+
+export interface AssetLandmarksOut {
+  id: string;
+  org_id: string;
+  asset_id: string;
+  asset_version_id: string;
+  landmarks: LandmarkPointOut[];
+  pose: PoseSummaryOut;
+  model_name: string;
+  model_version: string;
+  input_sha256: string;
+  schema_version: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClassificationOverrideRequest {
+  classification: AssetClassName;
+  version_id?: string;
+  note?: string;
+}
+
+export interface AssetClassificationOut {
+  id: string;
+  org_id: string;
+  asset_id: string;
+  asset_version_id: string;
+  effective_class: string;
+  predicted_class: string;
+  probabilities: Record<string, number>;
+  confidence: number;
+  temperature: number;
+  is_ood: boolean;
+  ood: Record<string, unknown>;
+  user_override_class: string | null;
+  is_user_override: boolean;
+  override_by_user_id: string | null;
+  override_note: string | null;
+  model_name: string;
+  model_version: string;
+  input_sha256: string;
+  schema_version: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export function getAssetLandmarks(
+  token: string,
+  orgId: string,
+  assetId: string,
+  versionId?: string,
+): Promise<AssetLandmarksOut> {
+  const qs = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+  return apiFetch<AssetLandmarksOut>(`/assets/${assetId}/landmarks${qs}`, {
+    token,
+    orgId,
+  });
+}
+
+export function getAssetClassification(
+  token: string,
+  orgId: string,
+  assetId: string,
+  versionId?: string,
+): Promise<AssetClassificationOut> {
+  const qs = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+  return apiFetch<AssetClassificationOut>(`/assets/${assetId}/classification${qs}`, {
+    token,
+    orgId,
+  });
+}
+
+export function overrideAssetClassification(
+  token: string,
+  orgId: string,
+  assetId: string,
+  input: ClassificationOverrideRequest,
+): Promise<AssetClassificationOut> {
+  return apiFetch<AssetClassificationOut>(`/assets/${assetId}/classification`, {
+    method: "PUT",
+    token,
+    orgId,
+    body: input,
+  });
+}

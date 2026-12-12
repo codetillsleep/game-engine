@@ -169,6 +169,12 @@ export default function ProjectsPage() {
           >
             3D Viewport
           </Link>
+          <Link
+            href="/annotate"
+            className="rounded-md border border-emerald-700 bg-emerald-950/50 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50"
+          >
+            Annotate
+          </Link>
 
           {orgs.length > 0 ? (
             <select

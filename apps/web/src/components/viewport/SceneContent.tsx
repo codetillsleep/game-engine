@@ -41,6 +41,7 @@ interface SceneContentProps {
   stats: MeshStats;
   shadingMode: ShadingMode;
   projectionMode: ProjectionMode;
+  groundToFloor: boolean;
   showGrid: boolean;
   showAxes: boolean;
   showBbox: boolean;
@@ -72,6 +73,7 @@ export function SceneContent({
   stats,
   shadingMode,
   projectionMode,
+  groundToFloor,
   showGrid,
   showAxes,
   showBbox,
@@ -92,6 +94,11 @@ export function SceneContent({
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const pivotRef = useRef<THREE.Group>(null);
   const prevProjectionRef = useRef<ProjectionMode>(projectionMode);
+  const groundOffsetY = groundToFloor ? -stats.bboxMin[1] : 0;
+  const prevGroundRef = useRef<{ root: THREE.Object3D; offsetY: number }>({
+    root: rootObject,
+    offsetY: groundOffsetY,
+  });
   const originalMaterialsRef = useRef<WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]>>(
     new WeakMap(),
   );
@@ -293,9 +300,44 @@ export function SceneContent({
     }
   }, [projectionMode, size.height]);
 
+  // Shift camera & orbit target in-place when toggling Ground-to-Floor on the active model
+  useEffect(() => {
+    const prev = prevGroundRef.current;
+    if (prev.root !== rootObject) {
+      prevGroundRef.current = { root: rootObject, offsetY: groundOffsetY };
+      return;
+    }
+    const deltaY = groundOffsetY - prev.offsetY;
+    prevGroundRef.current = { root: rootObject, offsetY: groundOffsetY };
+    if (Math.abs(deltaY) < 1e-6) return;
+
+    if (perspRef.current) {
+      perspRef.current.position.y += deltaY;
+      perspRef.current.updateProjectionMatrix();
+    }
+    if (orthoRef.current) {
+      orthoRef.current.position.y += deltaY;
+      orthoRef.current.updateProjectionMatrix();
+    }
+    if (controlsRef.current) {
+      controlsRef.current.target.y += deltaY;
+      controlsRef.current.update();
+    }
+  }, [groundOffsetY, rootObject]);
+
   // Auto-frame camera whenever frameTrigger increments or new model loads
   useEffect(() => {
-    const framing = computeAutoFrameCamera(stats.bboxMin, stats.bboxMax);
+    const groundedMin: [number, number, number] = [
+      stats.bboxMin[0],
+      stats.bboxMin[1] + groundOffsetY,
+      stats.bboxMin[2],
+    ];
+    const groundedMax: [number, number, number] = [
+      stats.bboxMax[0],
+      stats.bboxMax[1] + groundOffsetY,
+      stats.bboxMax[2],
+    ];
+    const framing = computeAutoFrameCamera(groundedMin, groundedMax);
     applyFraming(framing);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frameTrigger, stats.bboxMax, stats.bboxMin]);
@@ -303,10 +345,20 @@ export function SceneContent({
   // Snap to Blender axis views (Front/Right/Top/etc.)
   useEffect(() => {
     if (!cameraPresetRequest) return;
+    const groundedMin: [number, number, number] = [
+      stats.bboxMin[0],
+      stats.bboxMin[1] + groundOffsetY,
+      stats.bboxMin[2],
+    ];
+    const groundedMax: [number, number, number] = [
+      stats.bboxMax[0],
+      stats.bboxMax[1] + groundOffsetY,
+      stats.bboxMax[2],
+    ];
     const framing = computeAxisPresetCamera(
       cameraPresetRequest.preset,
-      stats.bboxMin,
-      stats.bboxMax,
+      groundedMin,
+      groundedMax,
     );
     applyFraming(framing);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -316,7 +368,7 @@ export function SceneContent({
   useEffect(() => {
     if (!focusTarget) return;
     const [cx, cy, cz] = focusTarget.center;
-    const target = new THREE.Vector3(cx, cy, cz);
+    const target = new THREE.Vector3(cx, cy + groundOffsetY, cz);
     const activeCam =
       projectionMode === "orthographic" ? orthoRef.current : perspRef.current;
     const currentPos = activeCam?.position.clone() ?? new THREE.Vector3(0.4, 1.0, 1.5);
@@ -484,7 +536,7 @@ export function SceneContent({
       <directionalLight position={[4, 6, 5]} intensity={1.2} />
       <directionalLight position={[-4, 3, -4]} intensity={0.45} color="#cbd5e1" />
 
-      <group ref={pivotRef}>
+      <group ref={pivotRef} position={[0, groundOffsetY, 0]}>
         <primitive object={rootObject} />
         {overlayMeshes.map((entry) => (
           <mesh

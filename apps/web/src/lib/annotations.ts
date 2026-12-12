@@ -106,6 +106,29 @@ export interface QaCheckResult {
   issues: string[];
 }
 
+export function computeObjectBounds(root: THREE.Object3D): {
+  min: [number, number, number];
+  max: [number, number, number];
+} {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.BufferGeometry) {
+      obj.geometry.computeBoundingBox();
+      if (obj.geometry.boundingBox) {
+        box.union(obj.geometry.boundingBox.clone().applyMatrix4(obj.matrixWorld));
+      }
+    }
+  });
+  if (box.isEmpty()) {
+    return { min: [-0.5, 0, -0.25], max: [0.5, 1.76, 0.25] };
+  }
+  return {
+    min: [box.min.x, box.min.y, box.min.z],
+    max: [box.max.x, box.max.y, box.max.z],
+  };
+}
+
 export function createInitialAnnotationDocument(
   assetName = "Canonical Demo Humanoid",
   seedTemplate = false,
@@ -145,12 +168,74 @@ export function createInitialAnnotationDocument(
   };
 }
 
-export function mirrorLandmarkPosition(xyz: [number, number, number]): [number, number, number] {
-  return [-xyz[0], xyz[1], xyz[2]];
+export function seedLandmarksForBounds(
+  assetName: string,
+  bboxMin: [number, number, number],
+  bboxMax: [number, number, number],
+  existing?: AnnotationDocument,
+): AnnotationDocument {
+  const centerX = 0.5 * (bboxMin[0] + bboxMax[0]);
+  const centerZ = 0.5 * (bboxMin[2] + bboxMax[2]);
+  const halfW = Math.max(0.5 * (bboxMax[0] - bboxMin[0]), 0.1);
+  const height = Math.max(bboxMax[1] - bboxMin[1], 0.2);
+  const halfD = Math.max(0.5 * (bboxMax[2] - bboxMin[2]), 0.04);
+
+  const landmarks: Record<string, LandmarkAnnotation> = {};
+  const joints: Record<string, JointAnnotation> = {};
+
+  for (const spec of CANONICAL_HUMANOID_LANDMARKS) {
+    const tx = spec.defaultXyz[0] / 0.78;
+    const ty = (spec.defaultXyz[1] - 0.01) / 1.75;
+    const tz = spec.defaultXyz[2] / 0.12;
+    const xyz: [number, number, number] = [
+      Number((centerX + tx * halfW).toFixed(4)),
+      Number((bboxMin[1] + ty * height).toFixed(4)),
+      Number((centerZ + tz * halfD).toFixed(4)),
+    ];
+    landmarks[spec.id] = {
+      id: spec.id,
+      xyz,
+      confidence: 0.9,
+      method: "predicted",
+    };
+  }
+
+  for (const link of CANONICAL_JOINT_PARENTS) {
+    const lm = landmarks[link.id];
+    if (lm) {
+      joints[link.id] = {
+        id: link.id,
+        parent: link.parent,
+        head: [...lm.xyz],
+        rollDeg: existing?.joints[link.id]?.rollDeg ?? 0,
+      };
+    }
+  }
+
+  return {
+    schema_version: existing?.schema_version ?? "1.0.0",
+    assetName,
+    landmarks,
+    joints,
+    weights: existing?.weights ?? {},
+    qa: existing?.qa ?? { verdict: "pending", reviewer: "", notes: "" },
+  };
+}
+
+export function mirrorLandmarkPosition(
+  xyz: [number, number, number],
+  symmetryCenterX = 0,
+): [number, number, number] {
+  const mirroredX =
+    symmetryCenterX === 0
+      ? -xyz[0]
+      : Number((2 * symmetryCenterX - xyz[0]).toFixed(4));
+  return [mirroredX, xyz[1], xyz[2]];
 }
 
 export function mirrorLeftToRight(
   landmarks: Record<string, LandmarkAnnotation>,
+  symmetryCenterX = 0,
 ): Record<string, LandmarkAnnotation> {
   const next: Record<string, LandmarkAnnotation> = { ...landmarks };
   for (const spec of CANONICAL_HUMANOID_LANDMARKS) {
@@ -159,7 +244,7 @@ export function mirrorLeftToRight(
     if (!src) continue;
     next[spec.mirrorId] = {
       id: spec.mirrorId,
-      xyz: mirrorLandmarkPosition(src.xyz),
+      xyz: mirrorLandmarkPosition(src.xyz, symmetryCenterX),
       confidence: src.confidence,
       method: "mirrored",
     };
@@ -229,7 +314,10 @@ export function paintMeshWeights(
   return next;
 }
 
-export function runAnnotationQaChecks(doc: AnnotationDocument): QaCheckResult {
+export function runAnnotationQaChecks(
+  doc: AnnotationDocument,
+  symmetryCenterX = 0,
+): QaCheckResult {
   const issues: string[] = [];
   const placedCount = CANONICAL_HUMANOID_LANDMARKS.filter((s) => Boolean(doc.landmarks[s.id])).length;
   const totalCount = CANONICAL_HUMANOID_LANDMARKS.length;
@@ -243,7 +331,7 @@ export function runAnnotationQaChecks(doc: AnnotationDocument): QaCheckResult {
     const left = doc.landmarks[spec.id];
     const right = doc.landmarks[spec.mirrorId];
     if (!left || !right) continue;
-    const errX = Math.abs(left.xyz[0] + right.xyz[0]);
+    const errX = Math.abs((left.xyz[0] - symmetryCenterX) + (right.xyz[0] - symmetryCenterX));
     const errY = Math.abs(left.xyz[1] - right.xyz[1]);
     const errZ = Math.abs(left.xyz[2] - right.xyz[2]);
     maxSymmetryErrorM = Math.max(maxSymmetryErrorM, errX, errY, errZ);

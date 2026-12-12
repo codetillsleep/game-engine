@@ -21,6 +21,8 @@ interface ViewportToolbarProps {
   onToggleWireframeOverlay: () => void;
   xrayMode: boolean;
   onToggleXrayMode: () => void;
+  groundToFloor: boolean;
+  onToggleGroundToFloor: () => void;
   showGrid: boolean;
   onToggleGrid: () => void;
   showAxes: boolean;
@@ -45,6 +47,8 @@ export function ViewportToolbar({
   onToggleWireframeOverlay,
   xrayMode,
   onToggleXrayMode,
+  groundToFloor,
+  onToggleGroundToFloor,
   showGrid,
   onToggleGrid,
   showAxes,
@@ -104,6 +108,8 @@ export function ViewportToolbar({
             <span className="text-neutral-400">Cycle Shading Mode</span>
             <span>F / . / Home</span>
             <span className="text-neutral-400">Frame Model</span>
+            <span>G</span>
+            <span className="text-neutral-400">Ground Model to Floor (y=0)</span>
             <span>N</span>
             <span className="text-neutral-400">Toggle Inspector (N-Panel)</span>
           </div>
@@ -208,6 +214,19 @@ export function ViewportToolbar({
 
         <span aria-hidden="true" className="h-4 w-px bg-neutral-800" />
 
+        <button
+          type="button"
+          aria-pressed={groundToFloor}
+          onClick={onToggleGroundToFloor}
+          title="Rest lowest vertex cleanly on floor y=0 (G)"
+          className={`rounded-md border px-2 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
+            groundToFloor
+              ? "border-emerald-500/60 bg-emerald-950/50 text-emerald-200"
+              : "border-neutral-800 text-neutral-400 hover:bg-neutral-900"
+          }`}
+        >
+          Ground (G)
+        </button>
         <button
           type="button"
           aria-pressed={showGrid}

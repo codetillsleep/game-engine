@@ -68,14 +68,22 @@ export function ViewportWorkspace() {
   const searchParams = useSearchParams();
   const assetId = searchParams.get("assetId");
 
-  const [assetTitle, setAssetTitle] = useState("Canonical Demo Humanoid");
-  const [rootObject, setRootObject] = useState<THREE.Object3D>(() =>
-    createDefaultDemoHumanoidGroup(),
-  );
-  const [meta, setMeta] = useState<{ format: string; fileSizeBytes: number | null }>({
-    format: "canonical",
-    fileSizeBytes: null,
+  const [sceneState, setSceneState] = useState<{
+    rootObject: THREE.Object3D;
+    title: string;
+    meta: { format: string; fileSizeBytes: number | null };
+    stats: MeshStats;
+  }>(() => {
+    const initialObj = createDefaultDemoHumanoidGroup();
+    const initialMeta = { format: "canonical", fileSizeBytes: null };
+    return {
+      rootObject: initialObj,
+      title: "Canonical Demo Humanoid",
+      meta: initialMeta,
+      stats: inspectThreeObject(initialObj, initialMeta),
+    };
   });
+  const { rootObject, title: assetTitle, meta, stats } = sceneState;
 
   const [shadingMode, setShadingMode] = useState<ShadingMode>("shaded");
   const [projectionMode, setProjectionMode] = useState<ProjectionMode>("perspective");
@@ -83,6 +91,7 @@ export function ViewportWorkspace() {
   const [cameraPresetRequest, setCameraPresetRequest] = useState<CameraPresetRequest | null>(null);
   const [wireframeOverlay, setWireframeOverlay] = useState(false);
   const [xrayMode, setXrayMode] = useState(false);
+  const [groundToFloor, setGroundToFloor] = useState(true);
   const [shiftHeld, setShiftHeld] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
   const [showAxes, setShowAxes] = useState(true);
@@ -114,10 +123,6 @@ export function ViewportWorkspace() {
   const [repairBusy, setRepairBusy] = useState(false);
   const [repairBanner, setRepairBanner] = useState<string | null>(null);
 
-  const stats: MeshStats = useMemo(
-    () => inspectThreeObject(rootObject, meta),
-    [meta, rootObject],
-  );
   const lod = useMemo(
     () => selectLodStrategy(stats.triangleCount),
     [stats.triangleCount],
@@ -135,9 +140,15 @@ export function ViewportWorkspace() {
       nextMeta: { format: string; fileSizeBytes: number | null },
       keepOriginalSnapshot = false,
     ) => {
-      setRootObject((prev) => {
-        disposeObjectResources(prev);
-        return nextObject;
+      const inspected = inspectThreeObject(nextObject, nextMeta);
+      setSceneState((prev) => {
+        disposeObjectResources(prev.rootObject);
+        return {
+          rootObject: nextObject,
+          title: nextTitle,
+          meta: nextMeta,
+          stats: inspected,
+        };
       });
       if (!keepOriginalSnapshot) {
         setOriginalSnapshot((prevSnap) => {
@@ -148,7 +159,6 @@ export function ViewportWorkspace() {
         });
         setRepairBanner(null);
       }
-      const inspected = inspectThreeObject(nextObject, nextMeta);
       setHighlightedIssueCodes(
         new Set(inspected.issues.filter((i) => hasIssueGeometry(i)).map((i) => i.code)),
       );
@@ -161,8 +171,6 @@ export function ViewportWorkspace() {
             .filter((op): op is RepairOpName => Boolean(op)),
         ),
       );
-      setAssetTitle(nextTitle);
-      setMeta(nextMeta);
       setFrameTrigger((c) => c + 1);
       setLoadError(null);
     },
@@ -260,6 +268,8 @@ export function ViewportWorkspace() {
       if (keyLower === "f" || event.key === "." || code === "NumpadDecimal" || event.key === "Home") {
         setViewLabel("User");
         setFrameTrigger((c) => c + 1);
+      } else if (keyLower === "g" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        setGroundToFloor((v) => !v);
       } else if (keyLower === "n") {
         setInspectorCollapsed((v) => !v);
       } else if (event.key === "5" || code === "Numpad5") {
@@ -418,6 +428,7 @@ export function ViewportWorkspace() {
           stats={stats}
           shadingMode={shadingMode}
           projectionMode={projectionMode}
+          groundToFloor={groundToFloor}
           showGrid={showGrid}
           showAxes={showAxes}
           showBbox={showBbox}
@@ -498,6 +509,7 @@ export function ViewportWorkspace() {
           stats={stats}
           lod={lod}
           fps={fps}
+          groundToFloor={groundToFloor}
           collapsed={inspectorCollapsed}
           onToggleCollapsed={() => setInspectorCollapsed((v) => !v)}
           highlightedIssueCodes={highlightedIssueCodes}
@@ -530,6 +542,8 @@ export function ViewportWorkspace() {
           onToggleWireframeOverlay={() => setWireframeOverlay((v) => !v)}
           xrayMode={xrayMode}
           onToggleXrayMode={() => setXrayMode((v) => !v)}
+          groundToFloor={groundToFloor}
+          onToggleGroundToFloor={() => setGroundToFloor((v) => !v)}
           showGrid={showGrid}
           onToggleGrid={() => setShowGrid((v) => !v)}
           showAxes={showAxes}

@@ -15,6 +15,7 @@ interface InspectorPanelProps {
   stats: MeshStats;
   lod: LodStrategy;
   fps: number | null;
+  groundToFloor: boolean;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   highlightedIssueCodes: Set<string>;
@@ -36,6 +37,7 @@ export function InspectorPanel({
   stats,
   lod,
   fps,
+  groundToFloor,
   collapsed,
   onToggleCollapsed,
   highlightedIssueCodes,
@@ -129,9 +131,17 @@ export function InspectorPanel({
       </section>
 
       <section className="space-y-1.5">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-          Bounding Box (Meters, +Y Up)
-        </h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+            Bounding Box (Meters, +Y Up)
+          </h3>
+          {groundToFloor && Math.abs(stats.bboxMin[1]) > 0.005 ? (
+            <span className="rounded bg-emerald-950/70 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+              Grounded ({-stats.bboxMin[1] >= 0 ? "+" : ""}
+              {(-stats.bboxMin[1]).toFixed(2)}m Y)
+            </span>
+          ) : null}
+        </div>
         <div className="rounded-lg border border-neutral-800 bg-neutral-900/60 p-2.5 font-mono text-[11px] space-y-1">
           <div className="flex justify-between">
             <span className="text-neutral-400">Size (W×H×D):</span>

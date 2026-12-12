@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildProjectsQuery, createProject, ProblemError, triggerAssetRepair } from "../src/lib/api";
+import {
+  buildProjectsQuery,
+  createProject,
+  getAssetClassification,
+  getAssetLandmarks,
+  overrideAssetClassification,
+  ProblemError,
+  triggerAssetRepair,
+} from "../src/lib/api";
 
 describe("buildProjectsQuery", () => {
   it("defaults to updated_at_desc and 24 items per page", () => {
@@ -83,5 +91,115 @@ describe("api client error and idempotency handling", () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toContain("/assets/asset-9:repair");
     expect((init.headers as Record<string, string>)["Idempotency-Key"]).toBe("rep-idem-9");
+  });
+
+  it("fetches asset landmarks, classification, and submits PUT classification overrides", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "lm-1",
+            org_id: "org-1",
+            asset_id: "asset-9",
+            asset_version_id: "v2",
+            landmarks: [{ id: "head_top", xyz: [0, 1.76, 0.01], confidence: 0.94, method: "predicted" }],
+            pose: {
+              pose: "t_pose",
+              pose_confidence: 0.91,
+              up_axis: "+Y",
+              up_axis_confidence: 0.99,
+              facing: "+Z",
+              facing_confidence: 0.96,
+            },
+            model_name: "landmark_mlp",
+            model_version: "0.1.0",
+            input_sha256: "abc",
+            schema_version: "1.0.0",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "cls-1",
+            org_id: "org-1",
+            asset_id: "asset-9",
+            asset_version_id: "v2",
+            effective_class: "humanoid",
+            predicted_class: "humanoid",
+            probabilities: { humanoid: 0.92 },
+            confidence: 0.92,
+            temperature: 1.0,
+            is_ood: false,
+            ood: {},
+            user_override_class: null,
+            is_user_override: false,
+            override_by_user_id: null,
+            override_note: null,
+            model_name: "pointnet2",
+            model_version: "0.1.0",
+            input_sha256: "abc",
+            schema_version: "1.0.0",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "cls-1",
+            org_id: "org-1",
+            asset_id: "asset-9",
+            asset_version_id: "v2",
+            effective_class: "stylized_humanoid",
+            predicted_class: "humanoid",
+            probabilities: { humanoid: 0.92 },
+            confidence: 0.92,
+            temperature: 1.0,
+            is_ood: false,
+            ood: {},
+            user_override_class: "stylized_humanoid",
+            is_user_override: true,
+            override_by_user_id: "user-1",
+            override_note: "Cartoon proportions",
+            model_name: "pointnet2",
+            model_version: "0.1.0",
+            input_sha256: "abc",
+            schema_version: "1.0.0",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const lm = await getAssetLandmarks("tok", "org-1", "asset-9", "v2");
+    expect(lm.pose.pose).toBe("t_pose");
+    expect((fetchMock.mock.calls[0] as [string])[0]).toContain(
+      "/assets/asset-9/landmarks?version_id=v2",
+    );
+
+    const cls = await getAssetClassification("tok", "org-1", "asset-9");
+    expect(cls.effective_class).toBe("humanoid");
+    expect((fetchMock.mock.calls[1] as [string])[0]).toContain(
+      "/assets/asset-9/classification",
+    );
+
+    const overridden = await overrideAssetClassification("tok", "org-1", "asset-9", {
+      classification: "stylized_humanoid",
+      version_id: "v2",
+      note: "Cartoon proportions",
+    });
+    expect(overridden.effective_class).toBe("stylized_humanoid");
+    expect(overridden.is_user_override).toBe(true);
+    const [, putInit] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(putInit.method).toBe("PUT");
   });
 });

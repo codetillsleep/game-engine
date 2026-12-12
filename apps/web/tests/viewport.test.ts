@@ -146,4 +146,155 @@ describe("mesh inspector and procedural shading textures", () => {
     expect(formatBytes(2048)).toBe("2.0 KB");
     expect(formatBytes(5 * 1024 * 1024)).toBe("5.00 MB");
   });
+
+  it("removes non-manifold fins via split_non_manifold", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0, // 0
+          1, 0, 0, // 1
+          0, 1, 0, // 2
+          0, -1, 0, // 3
+          0, 0.2, 0.2, // 4 (small fin sharing 0-1)
+        ]),
+        3,
+      ),
+    );
+    geom.setIndex([0, 1, 2, 1, 0, 3, 0, 1, 4]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const before = inspectThreeObject(mesh, { format: "glb", fileSizeBytes: null });
+    expect(before.issues.map((i) => i.code)).toContain("NON_MANIFOLD_EDGES");
+
+    const { repairedRoot, changes } = applyClientSideRepair(mesh, ["split_non_manifold"]);
+    expect(changes.length).toBeGreaterThan(0);
+
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.issues.map((i) => i.code)).not.toContain("NON_MANIFOLD_EDGES");
+    expect(after.triangleCount).toBe(2);
+  });
+
+  it("preserves UVs and does not fabricate vertex colors during repair", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,
+          1, 0, 0,
+          0, 1, 0,
+        ]),
+        3,
+      ),
+    );
+    geom.setAttribute(
+      "uv",
+      new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1]), 2),
+    );
+    geom.setIndex([0, 1, 2, 0, 1, 0]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot } = applyClientSideRepair(mesh, ["drop_degenerate", "fix_winding"]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.hasUVs).toBe(true);
+    expect(after.hasVertexColors).toBe(false);
+    expect(after.triangleCount).toBe(1);
+  });
+
+  it("fills 4-edge open boundary holes without creating duplicate vertices", () => {
+    const geom = new THREE.BufferGeometry();
+    const positions = new Float32Array([
+      -0.5, 0, -0.5, // 0
+      0.5, 0, -0.5, // 1
+      0.5, 1, -0.5, // 2
+      -0.5, 1, -0.5, // 3
+      -0.5, 0, 0.5, // 4
+      0.5, 0, 0.5, // 5
+      0.5, 1, 0.5, // 6
+      -0.5, 1, 0.5, // 7
+    ]);
+    // Open box missing top face (3, 7, 6, 2)
+    geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geom.setIndex([
+      0, 1, 5, 0, 5, 4,
+      4, 5, 6, 4, 6, 7,
+      1, 0, 3, 1, 3, 2,
+      0, 4, 7, 0, 7, 3,
+      5, 1, 2, 5, 2, 6,
+    ]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const before = inspectThreeObject(mesh, { format: "glb", fileSizeBytes: null });
+    expect(before.issues.map((i) => i.code)).toContain("OPEN_BOUNDARIES");
+
+    const { repairedRoot } = applyClientSideRepair(mesh, ["fill_small_holes"]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    const afterCodes = after.issues.map((i) => i.code);
+    expect(afterCodes).not.toContain("OPEN_BOUNDARIES");
+    expect(afterCodes).not.toContain("DUPLICATE_VERTICES");
+  });
+
+  it("fixes inverted triangle winding on closed manifold meshes", () => {
+    const geom = new THREE.BufferGeometry();
+    // Single-indexed unit cube with triangle 0 intentionally inverted
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0, // 0
+          1, 0, 0, // 1
+          1, 1, 0, // 2
+          0, 1, 0, // 3
+          0, 0, 1, // 4
+          1, 0, 1, // 5
+          1, 1, 1, // 6
+          0, 1, 1, // 7
+        ]),
+        3,
+      ),
+    );
+    geom.setIndex([
+      // Front (+Z) — first triangle inverted ([4, 6, 5] instead of [4, 5, 6])
+      4, 6, 5, 4, 6, 7,
+      // Back (-Z)
+      1, 0, 3, 1, 3, 2,
+      // Left (-X)
+      0, 4, 7, 0, 7, 3,
+      // Right (+X)
+      5, 1, 2, 5, 2, 6,
+      // Bottom (-Y)
+      0, 1, 5, 0, 5, 4,
+      // Top (+Y)
+      3, 7, 6, 3, 6, 2,
+    ]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot, changes } = applyClientSideRepair(mesh, ["fix_winding"]);
+    expect(changes.some((msg) => msg.includes("Reoriented"))).toBe(true);
+
+    const repairedMesh = repairedRoot as THREE.Mesh;
+    const pos = repairedMesh.geometry.getAttribute("position");
+    const idx = repairedMesh.geometry.getIndex();
+    expect(pos).toBeDefined();
+    expect(idx).toBeDefined();
+
+    // Verify positive signed volume (outward normals) after repair
+    let vol6 = 0;
+    const triCount = (idx?.count ?? 0) / 3;
+    for (let t = 0; t < triCount; t += 1) {
+      const a = idx!.getX(t * 3);
+      const b = idx!.getX(t * 3 + 1);
+      const c = idx!.getX(t * 3 + 2);
+      const v0x = pos.getX(a), v0y = pos.getY(a), v0z = pos.getZ(a);
+      const v1x = pos.getX(b), v1y = pos.getY(b), v1z = pos.getZ(b);
+      const v2x = pos.getX(c), v2y = pos.getY(c), v2z = pos.getZ(c);
+      vol6 +=
+        v0x * (v1y * v2z - v1z * v2y) +
+        v0y * (v1z * v2x - v1x * v2z) +
+        v0z * (v1x * v2y - v1y * v2x);
+    }
+    expect(vol6).toBeGreaterThan(0.9);
+  });
 });
