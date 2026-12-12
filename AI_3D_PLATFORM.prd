@@ -144,7 +144,7 @@ Est: 12-16 wks (prov). No ML here.
 
 ### M1 Foundations
 - [x] P1-01 Monorepo per section 4, tooling, pre-commit, Docker Compose (api, web, postgres, redis, minio, workers)
-- [ ] P1-02 CI: lint, types, tests, image build, secret scan, dependency scan
+- [x] P1-02 CI: lint, types, tests, image build, secret scan, dependency scan
 - [x] P1-03 OpenTelemetry trace_id propagated API -> queue -> worker; Sentry wired
 ### M2 Identity + projects
 - [x] P1-04 Register/verify email/login; Argon2id; reset token single-use, <=60 min; Google+GitHub OAuth
