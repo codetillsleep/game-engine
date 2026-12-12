@@ -28,6 +28,8 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --system blender && useradd --system --gid blender --create-home blender
 
+RUN /opt/blender/4.2/python/bin/python3.11 -m pip install --no-cache-dir --upgrade pip setuptools certifi
+
 WORKDIR /app
 
 COPY workers/blender /app/workers/blender
