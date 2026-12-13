@@ -254,12 +254,12 @@ Fallback: low model confidence => classical path (landmark-fitted template + Ble
 - [x] P3-10 Template-driven hierarchy; rule-based roll + learned residual; angular error metric
 - [x] P3-11 Import tests in Blender, Unity, Unreal: no flipped axes
 ### M5 Skin weights
-- [ ] P3-12 Mesh-graph GNN / point-transformer with bone-token cross-attention
-- [ ] P3-13 Loss = weight error + sparsity + Laplacian smoothness + deformation-aware term (random poses)
-- [ ] P3-14 Refinement: simplex projection, top-K prune, Laplacian smooth
-- [ ] P3-15 Metrics: weight L1, influence precision/recall @0.05, deformation error (posed vertex displacement / bbox diag); per slice
-- [ ] P3-16 Baselines to beat: Blender heat-diffusion, geodesic voxel binding (+ one published learned method if license allows)
-- [ ] P3-17 Training: AMP, DDP, fixed seeds, augmentation (random pose, scale/proportion jitter, noise, remesh, partial occlusion, mirror)
+- [x] P3-12 Mesh-graph GNN / point-transformer with bone-token cross-attention
+- [x] P3-13 Loss = weight error + sparsity + Laplacian smoothness + deformation-aware term (random poses)
+- [x] P3-14 Refinement: simplex projection, top-K prune, Laplacian smooth
+- [x] P3-15 Metrics: weight L1, influence precision/recall @0.05, deformation error (posed vertex displacement / bbox diag); per slice
+- [x] P3-16 Baselines to beat: Blender heat-diffusion, geodesic voxel binding (+ one published learned method if license allows)
+- [x] P3-17 Training: AMP, DDP, fixed seeds, augmentation (random pose, scale/proportion jitter, noise, remesh, partial occlusion, mirror)
 ### M6 Validation + deformation suite (parallel)
 - [ ] P3-18 Validators: single root, acyclic, L/R symmetry, bone length bounds, joints inside volume, weights normalized, no unweighted verts, <=4 influences on export, island coverage. Each returns a pass/fail CODE
 - [ ] P3-19 12+ poses: arm raise, elbow 90, knee bend, hip flex, spine twist, head turn... metrics: volume change, self-intersection, twist collapse, outlier displacement

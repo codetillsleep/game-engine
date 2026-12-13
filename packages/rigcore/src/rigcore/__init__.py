@@ -3,6 +3,7 @@
 from rigcore.baseline import (
     REQUIRED_LANDMARK_IDS,
     compute_classical_skin_weights,
+    compute_geodesic_voxel_weights,
     fit_template_joints_from_landmarks,
 )
 from rigcore.canonicalize import (
@@ -50,6 +51,12 @@ from rigcore.schema import (
     compute_rig_sha256,
     load_rig_json,
     save_rig_json,
+)
+from rigcore.skin_refine import (
+    laplacian_smooth_weights,
+    project_onto_simplex,
+    prune_top_k_weights,
+    refine_skin_weights,
 )
 from rigcore.templates import (
     H_CORE_TEMPLATE,
@@ -120,6 +127,7 @@ __all__ = [
     "circular_diff_deg",
     "compute_bone_local_transforms",
     "compute_classical_skin_weights",
+    "compute_geodesic_voxel_weights",
     "compute_rig_sha256",
     "compute_rule_based_roll_deg",
     "evaluate_lbs_pose",
@@ -128,7 +136,11 @@ __all__ = [
     "fit_template_joints_from_landmarks",
     "get_template",
     "gltf_quat_to_rotation_matrix",
+    "laplacian_smooth_weights",
     "load_rig_json",
+    "project_onto_simplex",
+    "prune_top_k_weights",
+    "refine_skin_weights",
     "render_pose_strip_png",
     "roll_from_bone_frame",
     "rotation_matrix_to_gltf_quat",

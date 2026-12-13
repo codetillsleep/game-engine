@@ -32,6 +32,12 @@ from gpu_worker.models.safetensors_io import (
     load_verified_safetensors,
     save_verified_safetensors,
 )
+from gpu_worker.models.skin_weights import (
+    MeshEdgeConvLayer,
+    MeshGraphSkinWeightNet,
+    PointMLPSkinBaseline,
+    compute_vertex_bone_geometry,
+)
 from gpu_worker.models.sparse_conv import SparseVoxelConvBackbone, voxel_grid_to_sparse_tensor
 
 __all__ = [
@@ -46,11 +52,14 @@ __all__ = [
     "JointPredictionOutput",
     "LandmarkDetectorV0",
     "MeshClassifierModel",
+    "MeshEdgeConvLayer",
+    "MeshGraphSkinWeightNet",
     "ModelRegistry",
     "ModelRegistryEntry",
     "OODDetector",
     "OffsetVotingJointNet",
     "PerJointConfidenceCalibrator",
+    "PointMLPSkinBaseline",
     "PointNetPPBackbone",
     "PointTransformerBackbone",
     "PointTransformerBlock",
@@ -66,6 +75,7 @@ __all__ = [
     "compute_ece",
     "compute_file_sha256",
     "compute_fpr_at_95_tpr",
+    "compute_vertex_bone_geometry",
     "extract_bone_roll_features",
     "fit_temperature",
     "load_verified_safetensors",
