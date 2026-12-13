@@ -222,6 +222,206 @@ export function seedLandmarksForBounds(
   };
 }
 
+export const MIXAMO_KEY_LANDMARK_IDS: readonly string[] = [
+  "chin",
+  "pelvis",
+  "elbow_L",
+  "elbow_R",
+  "wrist_L",
+  "wrist_R",
+  "knee_L",
+  "knee_R",
+];
+
+function roundXyz(xyz: [number, number, number]): [number, number, number] {
+  return [
+    Number(xyz[0].toFixed(4)),
+    Number(xyz[1].toFixed(4)),
+    Number(xyz[2].toFixed(4)),
+  ];
+}
+
+export function syncJointsFromLandmarks(
+  landmarks: Record<string, LandmarkAnnotation>,
+  existingJoints: Record<string, JointAnnotation>,
+): Record<string, JointAnnotation> {
+  const next: Record<string, JointAnnotation> = { ...existingJoints };
+  for (const link of CANONICAL_JOINT_PARENTS) {
+    const lm = landmarks[link.id];
+    if (lm) {
+      next[link.id] = {
+        id: link.id,
+        parent: link.parent,
+        head: [...lm.xyz],
+        rollDeg: next[link.id]?.rollDeg ?? 0,
+      };
+    }
+  }
+  return next;
+}
+
+export function placeLandmarkWithSymmetry(
+  doc: AnnotationDocument,
+  landmarkId: string,
+  xyz: [number, number, number],
+  symmetryCenterX = 0,
+  liveSymmetry = true,
+): AnnotationDocument {
+  const placed = roundXyz(xyz);
+  const prevLm = doc.landmarks[landmarkId];
+  const nextLandmarks: Record<string, LandmarkAnnotation> = {
+    ...doc.landmarks,
+    [landmarkId]: {
+      id: landmarkId,
+      xyz: placed,
+      confidence: prevLm?.confidence ?? 0.95,
+      method: "manual",
+    },
+  };
+
+  if (liveSymmetry) {
+    const spec = CANONICAL_HUMANOID_LANDMARKS.find((s) => s.id === landmarkId);
+    if (spec?.mirrorId) {
+      nextLandmarks[spec.mirrorId] = {
+        id: spec.mirrorId,
+        xyz: mirrorLandmarkPosition(placed, symmetryCenterX),
+        confidence: nextLandmarks[landmarkId]?.confidence ?? 0.95,
+        method: "mirrored",
+      };
+    }
+  }
+
+  return {
+    ...doc,
+    landmarks: nextLandmarks,
+    joints: syncJointsFromLandmarks(nextLandmarks, doc.joints),
+  };
+}
+
+export function deriveFullLandmarksFromKeyPins(
+  doc: AnnotationDocument,
+  bboxMin: [number, number, number],
+  bboxMax: [number, number, number],
+): AnnotationDocument {
+  const seeded = seedLandmarksForBounds(doc.assetName, bboxMin, bboxMax, doc);
+  const nextLandmarks: Record<string, LandmarkAnnotation> = { ...seeded.landmarks };
+
+  // Preserve user-placed / mirrored landmarks on top of the bounds template
+  for (const [id, lm] of Object.entries(doc.landmarks)) {
+    nextLandmarks[id] = { ...lm, xyz: [...lm.xyz] };
+  }
+
+  const h = Math.max(bboxMax[1] - bboxMin[1], 0.2);
+  const centerZ = 0.5 * (bboxMin[2] + bboxMax[2]);
+  const isUserPlaced = (id: string): boolean => {
+    const m = doc.landmarks[id]?.method;
+    return m === "manual" || m === "mirrored";
+  };
+
+  const chin = nextLandmarks.chin?.xyz;
+  const pelvis = nextLandmarks.pelvis?.xyz;
+  const chest = nextLandmarks.chest?.xyz;
+
+  if (chin) {
+    if (!isUserPlaced("head_top")) {
+      nextLandmarks.head_top = {
+        id: "head_top",
+        xyz: roundXyz([chin[0], bboxMax[1], centerZ]),
+        confidence: 0.9,
+        method: "predicted",
+      };
+    }
+    if (!isUserPlaced("neck_base")) {
+      nextLandmarks.neck_base = {
+        id: "neck_base",
+        xyz: roundXyz([
+          chin[0],
+          Math.max(bboxMin[1], chin[1] - 0.03 * h),
+          chin[2] * 0.35 + centerZ * 0.65,
+        ]),
+        confidence: 0.9,
+        method: "predicted",
+      };
+    }
+  }
+
+  if (pelvis && chest && !isUserPlaced("mid_spine")) {
+    nextLandmarks.mid_spine = {
+      id: "mid_spine",
+      xyz: roundXyz([
+        0.5 * (pelvis[0] + chest[0]),
+        0.5 * (pelvis[1] + chest[1]),
+        0.5 * (pelvis[2] + chest[2]),
+      ]),
+      confidence: 0.9,
+      method: "predicted",
+    };
+  }
+
+  const neckBase = nextLandmarks.neck_base?.xyz;
+  for (const side of ["L", "R"] as const) {
+    const elbow = nextLandmarks[`elbow_${side}`]?.xyz;
+    const wrist = nextLandmarks[`wrist_${side}`]?.xyz;
+    const knee = nextLandmarks[`knee_${side}`]?.xyz;
+
+    if (elbow && neckBase && !isUserPlaced(`shoulder_${side}`)) {
+      nextLandmarks[`shoulder_${side}`] = {
+        id: `shoulder_${side}`,
+        xyz: roundXyz([
+          neckBase[0] + (elbow[0] - neckBase[0]) * 0.42,
+          neckBase[1] * 0.55 + elbow[1] * 0.45,
+          neckBase[2] + (elbow[2] - neckBase[2]) * 0.35,
+        ]),
+        confidence: 0.9,
+        method: "predicted",
+      };
+    }
+    if (elbow && wrist && !isUserPlaced(`hand_tip_${side}`)) {
+      nextLandmarks[`hand_tip_${side}`] = {
+        id: `hand_tip_${side}`,
+        xyz: roundXyz([
+          wrist[0] + (wrist[0] - elbow[0]) * 0.22,
+          wrist[1] + (wrist[1] - elbow[1]) * 0.22,
+          wrist[2] + (wrist[2] - elbow[2]) * 0.22,
+        ]),
+        confidence: 0.9,
+        method: "predicted",
+      };
+    }
+    if (knee && pelvis && !isUserPlaced(`hip_${side}`)) {
+      nextLandmarks[`hip_${side}`] = {
+        id: `hip_${side}`,
+        xyz: roundXyz([knee[0], pelvis[1] - 0.035 * h, pelvis[2]]),
+        confidence: 0.9,
+        method: "predicted",
+      };
+    }
+    if (knee && !isUserPlaced(`ankle_${side}`)) {
+      nextLandmarks[`ankle_${side}`] = {
+        id: `ankle_${side}`,
+        xyz: roundXyz([knee[0], bboxMin[1] + 0.03 * h, knee[2]]),
+        confidence: 0.9,
+        method: "predicted",
+      };
+    }
+    const ankle = nextLandmarks[`ankle_${side}`]?.xyz;
+    if (ankle && !isUserPlaced(`toe_${side}`)) {
+      nextLandmarks[`toe_${side}`] = {
+        id: `toe_${side}`,
+        xyz: roundXyz([ankle[0], bboxMin[1] + 0.005 * h, ankle[2] + 0.06 * h]),
+        confidence: 0.9,
+        method: "predicted",
+      };
+    }
+  }
+
+  return {
+    ...doc,
+    landmarks: nextLandmarks,
+    joints: syncJointsFromLandmarks(nextLandmarks, doc.joints),
+  };
+}
+
 export function mirrorLandmarkPosition(
   xyz: [number, number, number],
   symmetryCenterX = 0,

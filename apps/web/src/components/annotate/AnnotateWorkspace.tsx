@@ -21,12 +21,16 @@ import {
   computeObjectBounds,
   type QaVerdict,
   createInitialAnnotationDocument,
+  deriveFullLandmarksFromKeyPins,
   mirrorLeftToRight,
+  MIXAMO_KEY_LANDMARK_IDS,
   paintMeshWeights,
   parseAnnotationDocument,
+  placeLandmarkWithSymmetry,
   runAnnotationQaChecks,
   seedLandmarksForBounds,
   serializeAnnotationDocument,
+  syncJointsFromLandmarks,
 } from "@/lib/annotations";
 import {
   type CameraPreset,
@@ -92,6 +96,53 @@ export function AnnotateWorkspace() {
   const [doc, setDoc] = useState<AnnotationDocument>(() =>
     createInitialAnnotationDocument("Canonical Demo Humanoid", true),
   );
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const [undoStack, setUndoStack] = useState<AnnotationDocument[]>([]);
+  const [redoStack, setRedoStack] = useState<AnnotationDocument[]>([]);
+  const dragSnapshotRef = useRef<AnnotationDocument | null>(null);
+  const [pinPresetMode, setPinPresetMode] = useState<"mixamo8" | "all22">("mixamo8");
+  const [liveSymmetry, setLiveSymmetry] = useState(true);
+
+  const visibleLandmarkIds = useMemo(
+    () =>
+      pinPresetMode === "mixamo8"
+        ? new Set<string>(MIXAMO_KEY_LANDMARK_IDS)
+        : new Set<string>(CANONICAL_HUMANOID_LANDMARKS.map((s) => s.id)),
+    [pinPresetMode],
+  );
+
+  const applyDocEdit = useCallback(
+    (updater: (prev: AnnotationDocument) => AnnotationDocument) => {
+      const snapshot = docRef.current;
+      setUndoStack((u) => [...u.slice(-49), snapshot]);
+      setRedoStack([]);
+      setDoc(updater);
+    },
+    [],
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prevUndo) => {
+      if (prevUndo.length === 0) return prevUndo;
+      const previous = prevUndo[prevUndo.length - 1] as AnnotationDocument;
+      setRedoStack((prevRedo) => [...prevRedo.slice(-49), docRef.current]);
+      setDoc(previous);
+      setStatusMessage("Undid last annotation change.");
+      return prevUndo.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prevRedo) => {
+      if (prevRedo.length === 0) return prevRedo;
+      const next = prevRedo[prevRedo.length - 1] as AnnotationDocument;
+      setUndoStack((prevUndo) => [...prevUndo.slice(-49), docRef.current]);
+      setDoc(next);
+      setStatusMessage("Redid annotation change.");
+      return prevRedo.slice(0, -1);
+    });
+  }, []);
 
   // Restore active uploaded/repaired model and in-progress annotations across /viewer <-> /annotate
   useEffect(() => {
@@ -151,7 +202,7 @@ export function AnnotateWorkspace() {
     setActiveAnnotationDoc(doc);
   }, [doc]);
   const [mode, setMode] = useState<AnnotationMode>("landmarks");
-  const [activeLandmarkId, setActiveLandmarkId] = useState<string>("head_top");
+  const [activeLandmarkId, setActiveLandmarkId] = useState<string>("chin");
   const [activeBoneId, setActiveBoneId] = useState<string>("pelvis");
   const [brushRadius, setBrushRadius] = useState<number>(0.22);
   const [brushStrength, setBrushStrength] = useState<number>(0.6);
@@ -241,6 +292,18 @@ export function AnnotateWorkspace() {
       const keyLower = event.key.toLowerCase();
       const code = event.code;
 
+      if ((event.ctrlKey || event.metaKey) && keyLower === "z") {
+        event.preventDefault();
+        if (event.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && keyLower === "y") {
+        event.preventDefault();
+        handleRedo();
+        return;
+      }
+
       if (keyLower === "f" || event.key === "." || code === "NumpadDecimal" || event.key === "Home") {
         setViewLabel("User");
         setFrameTrigger((c) => c + 1);
@@ -290,41 +353,25 @@ export function AnnotateWorkspace() {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [handleViewPieAction, triggerPreset]);
+  }, [handleRedo, handleUndo, handleViewPieAction, triggerPreset]);
 
   const handleSurfaceClick = useCallback(
     (point: THREE.Vector3) => {
       if (mode === "landmarks") {
-        setDoc((prev) => {
-          const placedCoords: [number, number, number] = [
-            Number(point.x.toFixed(4)),
-            Number(point.y.toFixed(4)),
-            Number(point.z.toFixed(4)),
-          ];
-          const nextLandmarks = {
-            ...prev.landmarks,
-            [activeLandmarkId]: {
-              id: activeLandmarkId,
-              xyz: placedCoords,
-              confidence: prev.landmarks[activeLandmarkId]?.confidence ?? 0.95,
-              method: "manual" as const,
-            },
-          };
-          const parentLink = CANONICAL_JOINT_PARENTS.find((j) => j.id === activeLandmarkId);
-          const nextJoints = {
-            ...prev.joints,
-            [activeLandmarkId]: {
-              id: activeLandmarkId,
-              parent: parentLink?.parent ?? null,
-              head: placedCoords,
-              rollDeg: prev.joints[activeLandmarkId]?.rollDeg ?? 0,
-            },
-          };
-          return { ...prev, landmarks: nextLandmarks, joints: nextJoints };
-        });
-        setStatusMessage(`Placed landmark ${activeLandmarkId}.`);
+        applyDocEdit((prev) =>
+          placeLandmarkWithSymmetry(
+            prev,
+            activeLandmarkId,
+            [point.x, point.y, point.z],
+            symmetryCenterX,
+            liveSymmetry,
+          ),
+        );
+        setStatusMessage(
+          `Placed ${activeLandmarkId}${liveSymmetry ? " (live symmetry)" : ""}.`,
+        );
       } else if (mode === "weights") {
-        setDoc((prev) => ({
+        applyDocEdit((prev) => ({
           ...prev,
           weights: paintMeshWeights(
             rootObject,
@@ -338,8 +385,50 @@ export function AnnotateWorkspace() {
         setStatusMessage(`Painted skin weights for bone ${activeBoneId}.`);
       }
     },
-    [activeBoneId, activeLandmarkId, brushRadius, brushStrength, mode, rootObject],
+    [
+      activeBoneId,
+      activeLandmarkId,
+      applyDocEdit,
+      brushRadius,
+      brushStrength,
+      liveSymmetry,
+      mode,
+      rootObject,
+      symmetryCenterX,
+    ],
   );
+
+  const handleLandmarkDragStart = useCallback((landmarkId: string) => {
+    setActiveLandmarkId(landmarkId);
+    dragSnapshotRef.current = docRef.current;
+  }, []);
+
+  const handleLandmarkDragMove = useCallback(
+    (landmarkId: string, point: THREE.Vector3) => {
+      setDoc((prev) =>
+        placeLandmarkWithSymmetry(
+          prev,
+          landmarkId,
+          [point.x, point.y, point.z],
+          symmetryCenterX,
+          liveSymmetry,
+        ),
+      );
+    },
+    [liveSymmetry, symmetryCenterX],
+  );
+
+  const handleLandmarkDragEnd = useCallback(() => {
+    const startSnap = dragSnapshotRef.current;
+    dragSnapshotRef.current = null;
+    if (startSnap && startSnap !== docRef.current) {
+      setUndoStack((u) => [...u.slice(-49), startSnap]);
+      setRedoStack([]);
+      setStatusMessage(
+        `Moved ${activeLandmarkId}${liveSymmetry ? " (live symmetry)" : ""}.`,
+      );
+    }
+  }, [activeLandmarkId, liveSymmetry]);
 
   const loadModelFile = useCallback(async (file: File) => {
     const lower = file.name.toLowerCase();
@@ -365,6 +454,8 @@ export function AnnotateWorkspace() {
         return { rootObject: parsed.root, bounds: nextBounds };
       });
       setDoc(createInitialAnnotationDocument(file.name, false));
+      setUndoStack([]);
+      setRedoStack([]);
       setViewLabel("User");
       setFrameTrigger((c) => c + 1);
       setStatusMessage(
@@ -397,7 +488,8 @@ export function AnnotateWorkspace() {
     if (!file) return;
     try {
       const text = await file.text();
-      setDoc(parseAnnotationDocument(text));
+      const imported = parseAnnotationDocument(text);
+      applyDocEdit(() => imported);
       setStatusMessage(`Imported annotations from ${file.name}.`);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : "Invalid annotation JSON.");
@@ -479,6 +571,24 @@ export function AnnotateWorkspace() {
           </label>
           <button
             type="button"
+            disabled={undoStack.length === 0}
+            onClick={handleUndo}
+            title="Undo (Ctrl+Z)"
+            className="rounded bg-[#282828] px-2 py-1 text-[#cfcfcf] hover:bg-[#383838] disabled:opacity-40"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            disabled={redoStack.length === 0}
+            onClick={handleRedo}
+            title="Redo (Ctrl+Y)"
+            className="rounded bg-[#282828] px-2 py-1 text-[#cfcfcf] hover:bg-[#383838] disabled:opacity-40"
+          >
+            Redo
+          </button>
+          <button
+            type="button"
             onClick={() => setViewPieOpen(true)}
             title="Open Blender View Pie Menu (Backtick `)"
             className="rounded bg-[#282828] px-2 py-1 font-mono text-[10px] hover:bg-[#4772b3] hover:text-white"
@@ -558,6 +668,7 @@ export function AnnotateWorkspace() {
             mode={mode}
             activeLandmarkId={activeLandmarkId}
             activeBoneId={activeBoneId}
+            visibleLandmarkIds={visibleLandmarkIds}
             projectionMode={projectionMode}
             groundToFloor={groundToFloor}
             xrayMode={xrayMode}
@@ -570,6 +681,9 @@ export function AnnotateWorkspace() {
             onUserOrbitStart={() => setViewLabel("User")}
             onFocusPoint={() => setViewLabel("Focus")}
             onSurfaceClick={handleSurfaceClick}
+            onLandmarkDragStart={handleLandmarkDragStart}
+            onLandmarkDragMove={handleLandmarkDragMove}
+            onLandmarkDragEnd={handleLandmarkDragEnd}
           />
         </Canvas>
 
@@ -644,44 +758,88 @@ export function AnnotateWorkspace() {
 
         {mode === "landmarks" ? (
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            {/* Mixamo 8-Pin vs Full 22 + Live Symmetry */}
+            <div className="flex items-center justify-between gap-2 rounded bg-[#1f1f1f] p-1">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinPresetMode("mixamo8");
+                    if (!MIXAMO_KEY_LANDMARK_IDS.includes(activeLandmarkId)) {
+                      setActiveLandmarkId("chin");
+                    }
+                  }}
+                  className={`rounded px-2 py-1 text-[10px] font-medium ${
+                    pinPresetMode === "mixamo8"
+                      ? "bg-[#4772b3] text-white"
+                      : "text-[#bdbdbd] hover:bg-[#383838]"
+                  }`}
+                >
+                  Mixamo 8-Pin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPinPresetMode("all22")}
+                  className={`rounded px-2 py-1 text-[10px] font-medium ${
+                    pinPresetMode === "all22"
+                      ? "bg-[#4772b3] text-white"
+                      : "text-[#bdbdbd] hover:bg-[#383838]"
+                  }`}
+                >
+                  All 22
+                </button>
+              </div>
+              <label className="flex cursor-pointer items-center gap-1.5 pr-1 text-[10px] text-[#cfcfcf]">
+                <input
+                  type="checkbox"
+                  checked={liveSymmetry}
+                  onChange={(e) => setLiveSymmetry(e.target.checked)}
+                  className="h-3 w-3 accent-[#4772b3]"
+                />
+                <span>Symmetry</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
-                onClick={() =>
-                  setDoc((prev) => {
+                onClick={() => {
+                  applyDocEdit((prev) => {
                     const nextLandmarks = mirrorLeftToRight(prev.landmarks, symmetryCenterX);
-                    const nextJoints = { ...prev.joints };
-                    for (const link of CANONICAL_JOINT_PARENTS) {
-                      const lm = nextLandmarks[link.id];
-                      if (lm) {
-                        nextJoints[link.id] = {
-                          id: link.id,
-                          parent: link.parent,
-                          head: [...lm.xyz],
-                          rollDeg: prev.joints[link.id]?.rollDeg ?? 0,
-                        };
-                      }
-                    }
                     return {
                       ...prev,
                       landmarks: nextLandmarks,
-                      joints: nextJoints,
+                      joints: syncJointsFromLandmarks(nextLandmarks, prev.joints),
                     };
-                  })
-                }
-                className="rounded border border-emerald-700 bg-emerald-950/50 px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-emerald-900/50"
+                  });
+                  setStatusMessage("Mirrored Left → Right landmarks.");
+                }}
+                className="rounded border border-emerald-700/80 bg-[#1e3528] py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-900/50"
               >
                 Mirror L → R
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setDoc((prev) =>
+                  applyDocEdit((prev) =>
+                    deriveFullLandmarksFromKeyPins(prev, meshBounds.min, meshBounds.max),
+                  );
+                  setStatusMessage("Auto-fitted all 22 landmarks from placed key pins.");
+                }}
+                title="Expand Mixamo 8 key pins into all 22 canonical landmarks"
+                className="rounded bg-[#4772b3] py-1 text-[10px] font-semibold text-white hover:bg-[#5680c2]"
+              >
+                Auto-Fit 22
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  applyDocEdit((prev) =>
                     seedLandmarksForBounds(prev.assetName, meshBounds.min, meshBounds.max, prev),
                   );
                   setStatusMessage("Seeded 22 landmarks fitted to mesh bounding box.");
                 }}
-                className="rounded border border-neutral-700 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-neutral-800"
+                className="rounded border border-[#3d3d3d] bg-[#1f1f1f] py-1 text-[10px] text-[#cfcfcf] hover:bg-[#383838]"
               >
                 Seed Template
               </button>
@@ -729,7 +887,9 @@ export function AnnotateWorkspace() {
             )}
 
             <ul className="max-h-72 space-y-1 overflow-y-auto pr-1">
-              {CANONICAL_HUMANOID_LANDMARKS.map((spec) => {
+              {CANONICAL_HUMANOID_LANDMARKS.filter((spec) =>
+                visibleLandmarkIds.has(spec.id),
+              ).map((spec) => {
                 const placed = Boolean(doc.landmarks[spec.id]);
                 const active = spec.id === activeLandmarkId;
                 return (
@@ -942,12 +1102,12 @@ export function AnnotateWorkspace() {
       {/* Bottom slim Blender Status Bar */}
       <footer className="flex h-6 w-full shrink-0 items-center justify-between border-t border-[#111111] bg-[#1d1d1d] px-3 font-mono text-[10px] text-[#9a9a9a]">
         <div className="flex items-center gap-3 overflow-hidden whitespace-nowrap">
+          <span className="text-[#9ec5f8]">Drag 3D Ring: Move Pin</span>
           <span>LMB Click: Place / Paint</span>
           <span>MMB: Orbit</span>
-          <span>Shift+MMB: Pan</span>
-          <span>Ctrl+MMB / Wheel: Zoom</span>
-          <span className="text-[#ff9933]">Alt+RMB: Focus Edge</span>
-          <span className="text-[#7fa7e0]">`: View Pie (`+F/R/L/T/B/O)</span>
+          <span>Alt+RMB: Focus Edge</span>
+          <span className="text-[#7fa7e0]">`: View Pie</span>
+          <span>Ctrl+Z/Y: Undo/Redo</span>
         </div>
         <span>N: Panel</span>
       </footer>

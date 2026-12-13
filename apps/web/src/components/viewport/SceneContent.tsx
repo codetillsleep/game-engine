@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  ContactShadows,
   GizmoHelper,
   GizmoViewport,
   Grid,
@@ -375,7 +376,34 @@ export function SceneContent({
     }
   }, [groundOffsetY, rootObject]);
 
-  // Auto-frame camera whenever frameTrigger increments or new model loads
+  const hasMountedFrameRef = useRef(false);
+
+  const glideToFraming = (framing: CameraFraming, duration = 0.25) => {
+    const activeCam =
+      projectionMode === "orthographic" ? orthoRef.current : perspRef.current;
+    const currTarget = controlsRef.current?.target.clone() ?? new THREE.Vector3(...framing.target);
+    const currPos = activeCam?.position.clone() ?? new THREE.Vector3(...framing.position);
+    const endTarget = new THREE.Vector3(...framing.target);
+    const endPos = new THREE.Vector3(...framing.position);
+    const nextDist = Math.max(endPos.distanceTo(endTarget), 0.04);
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(45 * 0.5));
+    const h = Math.max(size.height, 200);
+
+    animRef.current = {
+      elapsed: 0,
+      duration,
+      startPos: currPos,
+      endPos,
+      startTarget: currTarget,
+      endTarget,
+      startZoom: orthoRef.current?.zoom ?? 1,
+      endZoom: h / (2 * nextDist * tanHalf),
+      near: framing.near,
+      far: framing.far,
+    };
+  };
+
+  // Smoothly frame camera when frameTrigger increments (instant on initial mount)
   useEffect(() => {
     const groundedMin: [number, number, number] = [
       stats.bboxMin[0],
@@ -388,11 +416,16 @@ export function SceneContent({
       stats.bboxMax[2],
     ];
     const framing = computeAutoFrameCamera(groundedMin, groundedMax);
-    applyFraming(framing);
+    if (!hasMountedFrameRef.current) {
+      hasMountedFrameRef.current = true;
+      applyFraming(framing);
+    } else {
+      glideToFraming(framing, 0.25);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frameTrigger, stats.bboxMax, stats.bboxMin]);
+  }, [frameTrigger]);
 
-  // Snap to Blender axis views (Front/Right/Top/etc.)
+  // Smoothly glide to Blender axis views (1/3/7 & Backtick View Pie)
   useEffect(() => {
     if (!cameraPresetRequest) return;
     const groundedMin: [number, number, number] = [
@@ -410,9 +443,9 @@ export function SceneContent({
       groundedMin,
       groundedMax,
     );
-    applyFraming(framing);
+    glideToFraming(framing, 0.25);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameraPresetRequest, stats.bboxMax, stats.bboxMin]);
+  }, [cameraPresetRequest]);
 
   // Focus camera smoothly onto a selected defect hotspot while preserving viewing angle
   useEffect(() => {
@@ -807,6 +840,19 @@ export function SceneContent({
             opacity={0.95}
           />
         </points>
+      ) : null}
+
+      {showGrid && stats.triangleCount <= 250_000 ? (
+        <ContactShadows
+          key={`${rootObject.uuid}-${groundToFloor ? "g" : "r"}`}
+          position={[0, 0.002, 0]}
+          opacity={0.42}
+          scale={Math.max(modelRadius * 5, 4)}
+          blur={2.2}
+          far={Math.max(modelRadius * 3, 3)}
+          resolution={256}
+          frames={1}
+        />
       ) : null}
 
       {showGrid ? (

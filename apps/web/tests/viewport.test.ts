@@ -4,11 +4,13 @@ import {
   applyClientSideRepair,
   BLENDER_ORBIT_CONFIG,
   buildExportFilename,
+  centerObjectXZ,
   cloneThreeObject,
   clusterDefectHotspots,
   computeAutoFrameCamera,
   computeAxisPresetCamera,
   computeFocusOnPointFraming,
+  computeMeshIntelligence,
   createDefaultDemoHumanoidGroup,
   createDefectiveDemoMesh,
   createStressTestMesh,
@@ -20,6 +22,7 @@ import {
   parseObjFaceCounts,
   rememberOriginalMaterial,
   resolveViewPieKey,
+  rotateObject90,
   selectLodStrategy,
 } from "../src/lib/viewport";
 
@@ -515,5 +518,33 @@ describe("mesh inspector and procedural shading textures", () => {
     expect(cleanClone.material).toBeInstanceOf(THREE.MeshStandardMaterial);
     // Verify original mesh in scene was not mutated during export
     expect(cube.material).toBe(tempWireMat);
+  });
+
+  it("bakes 90-degree rotations, X/Z centering, and computes local mesh intelligence", () => {
+    // Tall horizontal bar along Z placed off-center at (3, 1, -2)
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.3, 2.0));
+    bar.position.set(3.0, 1.0, -2.0);
+
+    const offStats = inspectThreeObject(bar, { format: "glb", fileSizeBytes: null });
+    const offIntel = computeMeshIntelligence(bar, offStats);
+    expect(offIntel.upAxisStatus).toBe("Check Up-Axis (Try Rot X 90°)");
+    expect(offIntel.actionHint).toBeTruthy();
+
+    // Rotate +90 around X to stand upright (+Y) and center onto X=0, Z=0
+    const upright = rotateObject90(bar, "x", 1);
+    const uprightCentered = centerObjectXZ(upright);
+    const upStats = inspectThreeObject(uprightCentered, { format: "glb", fileSizeBytes: null });
+    expect(upStats.dimensions[1]).toBeCloseTo(2.0, 4);
+    expect(upStats.bboxMin[0] + upStats.bboxMax[0]).toBeCloseTo(0, 4);
+    expect(upStats.bboxMin[2] + upStats.bboxMax[2]).toBeCloseTo(0, 4);
+
+    // Inspect Canonical Demo Humanoid -> high symmetry, +Y Up, T-Pose, Humanoid Candidate
+    const humanoid = createDefaultDemoHumanoidGroup();
+    const hStats = inspectThreeObject(humanoid, { format: "canonical", fileSizeBytes: null });
+    const hIntel = computeMeshIntelligence(humanoid, hStats);
+    expect(hIntel.symmetryPct).toBeGreaterThanOrEqual(85);
+    expect(hIntel.upAxisStatus).toBe("+Y Up");
+    expect(hIntel.poseEstimate).toBe("T-Pose");
+    expect(hIntel.assetHint).toBe("Humanoid Candidate");
   });
 });

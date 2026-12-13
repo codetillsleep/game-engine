@@ -3,11 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   CANONICAL_HUMANOID_LANDMARKS,
   createInitialAnnotationDocument,
+  deriveFullLandmarksFromKeyPins,
   mirrorLandmarkPosition,
   mirrorLeftToRight,
+  MIXAMO_KEY_LANDMARK_IDS,
   normalizeSkinWeights,
   paintMeshWeights,
   parseAnnotationDocument,
+  placeLandmarkWithSymmetry,
   runAnnotationQaChecks,
   seedLandmarksForBounds,
   serializeAnnotationDocument,
@@ -118,5 +121,29 @@ describe("PRD 5.3/5.4 annotation data helpers and QA checks", () => {
   it("mirrors landmarks around an off-center symmetry plane", () => {
     const mirrored = mirrorLandmarkPosition([1.25, 0.5, 0.1], 1.0);
     expect(mirrored).toEqual([0.75, 0.5, 0.1]);
+  });
+
+  it("places Mixamo key pins with live symmetry and expands all 22 landmarks + joints cleanly", () => {
+    expect(MIXAMO_KEY_LANDMARK_IDS).toHaveLength(8);
+    let doc = createInitialAnnotationDocument("MixamoHero.glb", false);
+
+    doc = placeLandmarkWithSymmetry(doc, "chin", [0, 1.52, 0.1], 0, true);
+    doc = placeLandmarkWithSymmetry(doc, "pelvis", [0, 0.94, 0.0], 0, true);
+    doc = placeLandmarkWithSymmetry(doc, "elbow_L", [0.42, 1.38, -0.02], 0, true);
+    doc = placeLandmarkWithSymmetry(doc, "wrist_L", [0.68, 1.34, 0.0], 0, true);
+    doc = placeLandmarkWithSymmetry(doc, "knee_L", [0.12, 0.48, 0.02], 0, true);
+
+    expect(doc.landmarks.elbow_R?.xyz).toEqual([-0.42, 1.38, -0.02]);
+    expect(doc.landmarks.wrist_R?.xyz).toEqual([-0.68, 1.34, 0]);
+    expect(doc.joints.wrist_R?.head).toEqual([-0.68, 1.34, 0]);
+
+    const expanded = deriveFullLandmarksFromKeyPins(doc, [-0.75, 0, -0.15], [0.75, 1.78, 0.15]);
+    expect(Object.keys(expanded.landmarks)).toHaveLength(22);
+    expect(Object.keys(expanded.joints)).toHaveLength(22);
+    expect(expanded.landmarks.wrist_L?.xyz).toEqual([0.68, 1.34, 0]);
+    expect(expanded.landmarks.hand_tip_L?.xyz[0]).toBeGreaterThan(0.68);
+    const qa = runAnnotationQaChecks(expanded, 0);
+    expect(qa.passed).toBe(true);
+    expect(qa.landmarkCoverage).toBe("22/22");
   });
 });

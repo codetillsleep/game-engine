@@ -1,19 +1,35 @@
 "use client";
 
+import type { AssetClassName, AssetClassificationOut } from "@/lib/api";
 import {
   formatBytes,
   hasIssueGeometry,
   ISSUE_COLORS,
   type LodStrategy,
+  type MeshIntelligenceSummary,
   type MeshStats,
   type RepairOpName,
   type ViewportIssue,
 } from "@/lib/viewport";
 
+const ASSET_CLASSES: AssetClassName[] = [
+  "humanoid",
+  "stylized_humanoid",
+  "quadruped",
+  "creature",
+  "prop",
+  "vehicle",
+  "environment",
+  "unknown",
+];
+
 interface InspectorPanelProps {
   assetTitle: string;
   stats: MeshStats;
   lod: LodStrategy;
+  intelligence: MeshIntelligenceSummary;
+  remoteClassification: AssetClassificationOut | null;
+  onOverrideClass?: (cls: AssetClassName) => void;
   fps: number | null;
   groundToFloor: boolean;
   collapsed: boolean;
@@ -24,6 +40,10 @@ interface InspectorPanelProps {
   onToggleXrayDefects: () => void;
   activeHotspotIndices: Record<string, number>;
   onFocusIssue: (issue: ViewportIssue, stepDelta?: number) => void;
+  onRotateAxis: (axis: "x" | "y" | "z", quarterTurns: 1 | -1 | 2) => void;
+  onCenterXZ: () => void;
+  compareOriginal: boolean;
+  onToggleCompareOriginal: () => void;
   selectedRepairOps: Set<RepairOpName>;
   onToggleRepairOp: (op: RepairOpName) => void;
   onAutoFix: () => void;
@@ -37,6 +57,9 @@ export function InspectorPanel({
   assetTitle,
   stats,
   lod,
+  intelligence,
+  remoteClassification,
+  onOverrideClass,
   fps,
   groundToFloor,
   collapsed,
@@ -47,6 +70,10 @@ export function InspectorPanel({
   onToggleXrayDefects,
   activeHotspotIndices,
   onFocusIssue,
+  onRotateAxis,
+  onCenterXZ,
+  compareOriginal,
+  onToggleCompareOriginal,
   selectedRepairOps,
   onToggleRepairOp,
   onAutoFix,
@@ -220,6 +247,111 @@ export function InspectorPanel({
       <section className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9e9e9e]">
+            AI Intelligence &amp; Orient
+          </h3>
+          <span className="rounded bg-[#1f1f1f] px-1.5 py-0.5 font-mono text-[10px] text-[#9ec5f8]">
+            {remoteClassification
+              ? `${remoteClassification.effective_class} (${Math.round(remoteClassification.confidence * 100)}%)`
+              : intelligence.assetHint}
+          </span>
+        </div>
+
+        <dl className="grid grid-cols-3 gap-2 rounded border border-[#383838] bg-[#1f1f1f] p-2">
+          <div>
+            <dt className="text-[10px] text-[#9e9e9e]">Pose</dt>
+            <dd className="font-mono text-[11px] font-semibold">{intelligence.poseEstimate}</dd>
+          </div>
+          <div>
+            <dt className="text-[10px] text-[#9e9e9e]">Symmetry</dt>
+            <dd className="font-mono text-[11px] font-semibold text-emerald-300">
+              {intelligence.symmetryPct}%
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[10px] text-[#9e9e9e]">Up-Axis</dt>
+            <dd
+              className={`font-mono text-[11px] font-semibold ${
+                intelligence.upAxisStatus === "+Y Up" ? "text-emerald-300" : "text-amber-300"
+              }`}
+            >
+              {intelligence.upAxisStatus === "+Y Up" ? "+Y Up" : "Tilt"}
+            </dd>
+          </div>
+        </dl>
+
+        {remoteClassification && onOverrideClass ? (
+          <div className="flex items-center justify-between gap-2 rounded border border-[#383838] bg-[#1f1f1f] px-2 py-1.5">
+            <span className="text-[10px] text-[#9e9e9e]">
+              Class Override{remoteClassification.is_ood ? " (OOD)" : ""}:
+            </span>
+            <select
+              aria-label="Override asset class"
+              value={remoteClassification.effective_class}
+              onChange={(e) => onOverrideClass(e.target.value as AssetClassName)}
+              className="rounded border border-[#454545] bg-[#161616] px-1.5 py-0.5 font-mono text-[10px] text-[#dcdcdc]"
+            >
+              {ASSET_CLASSES.map((cls) => (
+                <option key={cls} value={cls}>
+                  {cls}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
+        {intelligence.actionHint ? (
+          <p className="rounded border border-amber-800/70 bg-amber-950/35 px-2 py-1 text-[10px] text-amber-200">
+            {intelligence.actionHint}
+          </p>
+        ) : null}
+
+        <div className="grid grid-cols-5 gap-1">
+          <button
+            type="button"
+            onClick={() => onRotateAxis("x", 1)}
+            title="Bake +90° X rotation"
+            className="rounded border border-[#3d3d3d] bg-[#1f1f1f] py-1 font-mono text-[10px] hover:bg-[#383838]"
+          >
+            Rot X+
+          </button>
+          <button
+            type="button"
+            onClick={() => onRotateAxis("y", 1)}
+            title="Bake +90° Y rotation"
+            className="rounded border border-[#3d3d3d] bg-[#1f1f1f] py-1 font-mono text-[10px] hover:bg-[#383838]"
+          >
+            Rot Y+
+          </button>
+          <button
+            type="button"
+            onClick={() => onRotateAxis("y", 2)}
+            title="Flip 180° around Y"
+            className="rounded border border-[#3d3d3d] bg-[#1f1f1f] py-1 font-mono text-[10px] hover:bg-[#383838]"
+          >
+            Flip
+          </button>
+          <button
+            type="button"
+            onClick={() => onRotateAxis("z", 1)}
+            title="Bake +90° Z rotation"
+            className="rounded border border-[#3d3d3d] bg-[#1f1f1f] py-1 font-mono text-[10px] hover:bg-[#383838]"
+          >
+            Rot Z+
+          </button>
+          <button
+            type="button"
+            onClick={onCenterXZ}
+            title="Center mesh on X/Z origin"
+            className="rounded border border-[#3d3d3d] bg-[#1f1f1f] py-1 font-mono text-[10px] hover:bg-[#383838]"
+          >
+            Center
+          </button>
+        </div>
+      </section>
+
+      <section className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9e9e9e]">
             Rig Readiness ({stats.rigReadiness.score}/100)
           </h3>
           <span
@@ -253,6 +385,21 @@ export function InspectorPanel({
                 }`}
               >
                 X-Ray: {xrayDefects ? "On" : "Off"}
+              </button>
+            ) : null}
+            {canRestoreOriginal ? (
+              <button
+                type="button"
+                aria-pressed={compareOriginal}
+                onClick={onToggleCompareOriginal}
+                title="Toggle Before/After original comparison"
+                className={`rounded border px-2 py-1 text-[10px] font-medium ${
+                  compareOriginal
+                    ? "border-amber-500/80 bg-amber-950/60 text-amber-200"
+                    : "border-[#3d3d3d] bg-[#1f1f1f] text-[#e5e5e5] hover:bg-[#383838]"
+                }`}
+              >
+                {compareOriginal ? "Modified" : "Compare"}
               </button>
             ) : null}
             {canRestoreOriginal ? (

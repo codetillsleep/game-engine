@@ -1977,6 +1977,218 @@ export function exportThreeObjectToObj(root: THREE.Object3D): string {
   }
 }
 
+export interface MeshIntelligenceSummary {
+  symmetryPct: number;
+  upAxisStatus: "+Y Up" | "Check Up-Axis (Try Rot X 90°)";
+  poseEstimate: "T-Pose" | "A-Pose" | "Custom / Compact";
+  assetHint: "Humanoid Candidate" | "Check Orientation" | "Non-Humanoid / Prop";
+  actionHint: string | null;
+}
+
+export function bakeTransformIntoObject(
+  root: THREE.Object3D,
+  worldTransform: THREE.Matrix4,
+): THREE.Object3D {
+  const cloned = cloneThreeObject(root);
+  cloned.updateMatrixWorld(true);
+  const invWorld = new THREE.Matrix4();
+  const localMat = new THREE.Matrix4();
+
+  cloned.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.geometry instanceof THREE.BufferGeometry) {
+      invWorld.copy(child.matrixWorld).invert();
+      localMat.copy(invWorld).multiply(worldTransform).multiply(child.matrixWorld);
+      child.geometry.applyMatrix4(localMat);
+      child.geometry.computeBoundingBox();
+      child.geometry.computeBoundingSphere();
+    }
+  });
+  return cloned;
+}
+
+export function rotateObject90(
+  root: THREE.Object3D,
+  axis: "x" | "y" | "z",
+  quarterTurns: 1 | -1 | 2,
+): THREE.Object3D {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const center = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
+  const angle = quarterTurns * (Math.PI * 0.5);
+
+  const toOrigin = new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z);
+  const rot =
+    axis === "x"
+      ? new THREE.Matrix4().makeRotationX(angle)
+      : axis === "y"
+        ? new THREE.Matrix4().makeRotationY(angle)
+        : new THREE.Matrix4().makeRotationZ(angle);
+  const back = new THREE.Matrix4().makeTranslation(center.x, center.y, center.z);
+
+  const worldTransform = back.multiply(rot).multiply(toOrigin);
+  return bakeTransformIntoObject(root, worldTransform);
+}
+
+export function centerObjectXZ(root: THREE.Object3D): THREE.Object3D {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  if (box.isEmpty()) {
+    return cloneThreeObject(root);
+  }
+  const center = box.getCenter(new THREE.Vector3());
+  const worldTransform = new THREE.Matrix4().makeTranslation(-center.x, 0, -center.z);
+  return bakeTransformIntoObject(root, worldTransform);
+}
+
+export function computeMeshIntelligence(
+  root: THREE.Object3D,
+  stats: MeshStats,
+): MeshIntelligenceSummary {
+  const [minX, minY, minZ] = stats.bboxMin;
+  const [maxX, , maxZ] = stats.bboxMax;
+  const [width, height, depth] = stats.dimensions;
+  const diag = Math.max(Math.hypot(width, height, depth), 1e-3);
+  const centerX = 0.5 * (minX + maxX);
+  const centerZ = 0.5 * (minZ + maxZ);
+
+  root.updateMatrixWorld(true);
+  const worldPts: number[] = [];
+  const tmp = new THREE.Vector3();
+  const maxStoredVerts = 25_000;
+  const vertStride = stats.vertexCount > maxStoredVerts ? Math.ceil(stats.vertexCount / maxStoredVerts) : 1;
+  let globalIdx = 0;
+
+  root.traverse((child) => {
+    if (!(child instanceof THREE.Mesh) || !(child.geometry instanceof THREE.BufferGeometry)) {
+      return;
+    }
+    const pos = child.geometry.getAttribute("position");
+    if (!pos) return;
+    for (let i = 0; i < pos.count; i += 1) {
+      if (globalIdx % vertStride === 0) {
+        tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(child.matrixWorld);
+        worldPts.push(tmp.x, tmp.y, tmp.z);
+      }
+      globalIdx += 1;
+    }
+  });
+
+  const numPts = Math.floor(worldPts.length / 3);
+  if (numPts === 0 || stats.triangleCount === 0) {
+    return {
+      symmetryPct: 0,
+      upAxisStatus: "+Y Up",
+      poseEstimate: "Custom / Compact",
+      assetHint: "Non-Humanoid / Prop",
+      actionHint: null,
+    };
+  }
+
+  const cellSize = Math.max(diag * 0.04, 0.015);
+  const grid = new Map<string, number[]>();
+  const cellKey = (cx: number, cy: number, cz: number): string => `${cx},${cy},${cz}`;
+  for (let i = 0; i < numPts; i += 1) {
+    const x = worldPts[i * 3] as number;
+    const y = worldPts[i * 3 + 1] as number;
+    const z = worldPts[i * 3 + 2] as number;
+    const cx = Math.floor(x / cellSize);
+    const cy = Math.floor(y / cellSize);
+    const cz = Math.floor(z / cellSize);
+    const k = cellKey(cx, cy, cz);
+    const list = grid.get(k);
+    if (list) list.push(i);
+    else grid.set(k, [i]);
+  }
+
+  const sampleStep = Math.max(1, Math.floor(numPts / 1_500));
+  let symErrSum = 0;
+  let symCount = 0;
+  let wingYSum = 0;
+  let wingCount = 0;
+  const halfW = Math.max(width * 0.5, 1e-4);
+  const safeH = Math.max(height, 1e-4);
+
+  for (let i = 0; i < numPts; i += sampleStep) {
+    const x = worldPts[i * 3] as number;
+    const y = worldPts[i * 3 + 1] as number;
+    const z = worldPts[i * 3 + 2] as number;
+
+    const relY = (y - minY) / safeH;
+    if (Math.abs(x - centerX) > halfW * 0.55 && relY > 0.35) {
+      wingYSum += relY;
+      wingCount += 1;
+    }
+
+    const mx = 2 * centerX - x;
+    const mcx = Math.floor(mx / cellSize);
+    const mcy = Math.floor(y / cellSize);
+    const mcz = Math.floor(z / cellSize);
+
+    let bestDistSq = cellSize * cellSize * 9;
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          const bucket = grid.get(cellKey(mcx + dx, mcy + dy, mcz + dz));
+          if (!bucket) continue;
+          for (const j of bucket) {
+            const qx = (worldPts[j * 3] as number) - mx;
+            const qy = (worldPts[j * 3 + 1] as number) - y;
+            const qz = (worldPts[j * 3 + 2] as number) - z;
+            const d2 = qx * qx + qy * qy + qz * qz;
+            if (d2 < bestDistSq) {
+              bestDistSq = d2;
+            }
+          }
+        }
+      }
+    }
+    symErrSum += Math.sqrt(bestDistSq) / diag;
+    symCount += 1;
+  }
+
+  const avgSymErr = symCount > 0 ? symErrSum / symCount : 0.1;
+  const symmetryPct = Math.round(Math.max(0, Math.min(100, (1 - avgSymErr / 0.08) * 100)));
+
+  const isUpright = height >= Math.max(width, depth) * 0.85;
+  const upAxisStatus: MeshIntelligenceSummary["upAxisStatus"] = isUpright
+    ? "+Y Up"
+    : "Check Up-Axis (Try Rot X 90°)";
+
+  const aspectW = width / safeH;
+  const meanWingY = wingCount > 0 ? wingYSum / wingCount : 0;
+  const poseEstimate: MeshIntelligenceSummary["poseEstimate"] =
+    aspectW >= 0.48 && meanWingY >= 0.68
+      ? "T-Pose"
+      : aspectW >= 0.35 && meanWingY >= 0.44
+        ? "A-Pose"
+        : "Custom / Compact";
+
+  const offCenter =
+    Math.hypot(centerX, centerZ) > Math.max(width, depth, 0.1) * 0.25;
+
+  let assetHint: MeshIntelligenceSummary["assetHint"] = "Non-Humanoid / Prop";
+  if (!isUpright) {
+    assetHint = "Check Orientation";
+  } else if (symmetryPct >= 55 && height >= depth * 1.1) {
+    assetHint = "Humanoid Candidate";
+  }
+
+  let actionHint: string | null = null;
+  if (!isUpright) {
+    actionHint = "Model looks horizontal — click Rot X +90° (or Rotate Y/Z) to stand upright.";
+  } else if (offCenter) {
+    actionHint = "Model is off X/Z origin — click Center XZ before auto-rigging.";
+  }
+
+  return {
+    symmetryPct,
+    upAxisStatus,
+    poseEstimate,
+    assetHint,
+    actionHint,
+  };
+}
+
 export function formatBytes(bytes: number | null): string {
   if (bytes === null) {
     return "Procedural";

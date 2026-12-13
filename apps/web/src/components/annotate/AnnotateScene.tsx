@@ -1,9 +1,11 @@
 "use client";
 
 import {
+  ContactShadows,
   GizmoHelper,
   GizmoViewport,
   Grid,
+  Html,
   Line,
   OrbitControls,
   OrthographicCamera,
@@ -49,6 +51,7 @@ interface AnnotateSceneProps {
   mode: AnnotationMode;
   activeLandmarkId: string;
   activeBoneId: string;
+  visibleLandmarkIds: Set<string>;
   projectionMode: ProjectionMode;
   groundToFloor: boolean;
   xrayMode: boolean;
@@ -61,6 +64,9 @@ interface AnnotateSceneProps {
   onUserOrbitStart: () => void;
   onFocusPoint?: (point: [number, number, number]) => void;
   onSurfaceClick: (point: THREE.Vector3) => void;
+  onLandmarkDragStart?: (landmarkId: string) => void;
+  onLandmarkDragMove?: (landmarkId: string, point: THREE.Vector3) => void;
+  onLandmarkDragEnd?: () => void;
 }
 
 export function AnnotateScene({
@@ -70,6 +76,7 @@ export function AnnotateScene({
   mode,
   activeLandmarkId,
   activeBoneId,
+  visibleLandmarkIds,
   projectionMode,
   groundToFloor,
   xrayMode,
@@ -82,12 +89,18 @@ export function AnnotateScene({
   onUserOrbitStart,
   onFocusPoint,
   onSurfaceClick,
+  onLandmarkDragStart,
+  onLandmarkDragMove,
+  onLandmarkDragEnd,
 }: AnnotateSceneProps) {
   const { size } = useThree();
   const perspRef = useRef<THREE.PerspectiveCamera | null>(null);
   const orthoRef = useRef<THREE.OrthographicCamera | null>(null);
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const animRef = useRef<CameraGlideAnim | null>(null);
+  const hasMountedFrameRef = useRef(false);
+  const [hoveredLandmarkId, setHoveredLandmarkId] = useState<string | null>(null);
+  const [draggingLandmarkId, setDraggingLandmarkId] = useState<string | null>(null);
   const cursorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [focusCursorPos, setFocusCursorPos] = useState<[number, number, number] | null>(null);
   const prevProjectionRef = useRef<ProjectionMode>(projectionMode);
@@ -335,7 +348,47 @@ export function AnnotateScene({
     }
   }, [groundOffsetY, rootObject]);
 
-  // Auto-frame when model loads or Frame (`F`) is triggered
+  // End Mixamo pin drag cleanly on global pointerup
+  useEffect(() => {
+    if (!draggingLandmarkId) return;
+    function onPointerUp() {
+      setDraggingLandmarkId(null);
+      onLandmarkDragEnd?.();
+    }
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("blur", onPointerUp);
+    return () => {
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("blur", onPointerUp);
+    };
+  }, [draggingLandmarkId, onLandmarkDragEnd]);
+
+  const glideToFraming = (framing: CameraFraming, duration = 0.25) => {
+    const activeCam =
+      projectionMode === "orthographic" ? orthoRef.current : perspRef.current;
+    const currTarget = controlsRef.current?.target.clone() ?? new THREE.Vector3(...framing.target);
+    const currPos = activeCam?.position.clone() ?? new THREE.Vector3(...framing.position);
+    const endTarget = new THREE.Vector3(...framing.target);
+    const endPos = new THREE.Vector3(...framing.position);
+    const nextDist = Math.max(endPos.distanceTo(endTarget), 0.04);
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(45 * 0.5));
+    const h = Math.max(size.height, 200);
+
+    animRef.current = {
+      elapsed: 0,
+      duration,
+      startPos: currPos,
+      endPos,
+      startTarget: currTarget,
+      endTarget,
+      startZoom: orthoRef.current?.zoom ?? 1,
+      endZoom: h / (2 * nextDist * tanHalf),
+      near: framing.near,
+      far: framing.far,
+    };
+  };
+
+  // Auto-frame when model loads or Frame (`F`) is triggered (instant on mount, smooth glide after)
   useEffect(() => {
     const gMin: [number, number, number] = [
       meshBounds.min[0],
@@ -347,11 +400,17 @@ export function AnnotateScene({
       meshBounds.max[1] + groundOffsetY,
       meshBounds.max[2],
     ];
-    applyFraming(computeAutoFrameCamera(gMin, gMax));
+    const framing = computeAutoFrameCamera(gMin, gMax);
+    if (!hasMountedFrameRef.current) {
+      hasMountedFrameRef.current = true;
+      applyFraming(framing);
+    } else {
+      glideToFraming(framing, 0.25);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frameTrigger, meshBounds]);
+  }, [frameTrigger]);
 
-  // Snap to Blender axis views (1/3/7 + Ctrl)
+  // Smoothly glide to Blender axis views (1/3/7 & Backtick View Pie)
   useEffect(() => {
     if (!cameraPresetRequest) return;
     const gMin: [number, number, number] = [
@@ -364,9 +423,9 @@ export function AnnotateScene({
       meshBounds.max[1] + groundOffsetY,
       meshBounds.max[2],
     ];
-    applyFraming(computeAxisPresetCamera(cameraPresetRequest.preset, gMin, gMax));
+    glideToFraming(computeAxisPresetCamera(cameraPresetRequest.preset, gMin, gMax), 0.25);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameraPresetRequest, meshBounds]);
+  }, [cameraPresetRequest]);
 
   const overlayMeshes = useMemo(() => {
     if (!wireframeOverlay) return [];
@@ -480,9 +539,17 @@ export function AnnotateScene({
     [modelRadius, onFocusPoint, projectionMode, showFocusCursor, size.height],
   );
 
+  function handleMeshPointerMove(event: ThreeEvent<PointerEvent>) {
+    if (!draggingLandmarkId || !onLandmarkDragMove) return;
+    event.stopPropagation();
+    const localPoint = event.point.clone();
+    localPoint.y -= groundOffsetY;
+    onLandmarkDragMove(draggingLandmarkId, localPoint);
+  }
+
   function handleMeshClick(event: ThreeEvent<MouseEvent>) {
-    // Ignore orbit/pan release drags and Alt+click focus actions so camera nav never places markers.
-    if (event.delta > 4 || event.altKey) {
+    // Ignore orbit/pan release drags, Alt+click focus, or active pin drag end
+    if (event.delta > 4 || event.altKey || draggingLandmarkId) {
       return;
     }
     event.stopPropagation();
@@ -547,7 +614,11 @@ export function AnnotateScene({
       <directionalLight position={[0, -4, 2]} intensity={0.22} color="#9ca3af" />
 
       <group position={[0, groundOffsetY, 0]}>
-        <group onClick={handleMeshClick} onPointerDown={handleMeshPointerDown}>
+        <group
+          onClick={handleMeshClick}
+          onPointerDown={handleMeshPointerDown}
+          onPointerMove={handleMeshPointerMove}
+        >
           <primitive object={rootObject} />
         </group>
 
@@ -573,9 +644,13 @@ export function AnnotateScene({
         ))}
 
         {CANONICAL_HUMANOID_LANDMARKS.map((spec) => {
+          if (!visibleLandmarkIds.has(spec.id) && spec.id !== activeLandmarkId) {
+            return null;
+          }
           const lm = doc.landmarks[spec.id];
           if (!lm) return null;
           const isActive = spec.id === activeLandmarkId;
+          const isHovered = hoveredLandmarkId === spec.id || draggingLandmarkId === spec.id;
           const color = isActive
             ? "#38bdf8"
             : spec.side === "left"
@@ -583,13 +658,52 @@ export function AnnotateScene({
               : spec.side === "right"
                 ? "#fb7185"
                 : "#facc15";
+          const radius = isActive || isHovered ? markerRadius * 1.4 : markerRadius;
           return (
-            <mesh key={spec.id} position={lm.xyz} renderOrder={12}>
-              <sphereGeometry
-                args={[isActive ? markerRadius * 1.35 : markerRadius, 14, 14]}
-              />
-              <meshBasicMaterial color={color} depthTest={false} />
-            </mesh>
+            <group
+              key={spec.id}
+              position={lm.xyz}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                setHoveredLandmarkId(spec.id);
+              }}
+              onPointerOut={(e) => {
+                e.stopPropagation();
+                setHoveredLandmarkId((curr) => (curr === spec.id ? null : curr));
+              }}
+              onPointerDown={(e) => {
+                if (e.button === 0 && !e.altKey && !e.shiftKey) {
+                  e.stopPropagation();
+                  setDraggingLandmarkId(spec.id);
+                  onLandmarkDragStart?.(spec.id);
+                }
+              }}
+            >
+              <mesh renderOrder={12}>
+                <sphereGeometry args={[radius, 16, 16]} />
+                <meshBasicMaterial color={color} depthTest={false} />
+              </mesh>
+              <mesh renderOrder={11}>
+                <torusGeometry args={[radius * 1.45, radius * 0.22, 8, 24]} />
+                <meshBasicMaterial
+                  color={isActive || isHovered ? "#ffffff" : color}
+                  transparent
+                  opacity={isActive || isHovered ? 0.95 : 0.65}
+                  depthTest={false}
+                />
+              </mesh>
+              {isHovered ? (
+                <Html
+                  position={[0, radius * 2.2, 0]}
+                  center
+                  style={{ pointerEvents: "none" }}
+                >
+                  <div className="whitespace-nowrap rounded border border-[#454545] bg-[#1d1d1d]/95 px-2 py-0.5 font-mono text-[10px] font-semibold text-white shadow-lg">
+                    {spec.label}
+                  </div>
+                </Html>
+              ) : null}
+            </group>
           );
         })}
 
@@ -641,6 +755,16 @@ export function AnnotateScene({
         </points>
       ) : null}
 
+      <ContactShadows
+        key={`${rootObject.uuid}-${groundToFloor ? "g" : "r"}`}
+        position={[0, 0.002, 0]}
+        opacity={0.42}
+        scale={Math.max(modelRadius * 5, 4)}
+        blur={2.2}
+        far={Math.max(modelRadius * 3, 3)}
+        resolution={256}
+        frames={1}
+      />
       <Grid
         args={[14, 14]}
         cellSize={0.25}
@@ -656,6 +780,7 @@ export function AnnotateScene({
       <OrbitControls
         ref={controlsRef}
         makeDefault
+        enabled={!draggingLandmarkId}
         screenSpacePanning
         enableDamping
         dampingFactor={BLENDER_ORBIT_CONFIG.dampingFactor}

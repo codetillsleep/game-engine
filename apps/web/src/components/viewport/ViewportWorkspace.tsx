@@ -18,12 +18,21 @@ import {
   setActiveModel,
   updateActiveModelObject,
 } from "@/lib/activeModelStore";
-import { getAssetDownloadUrl, triggerAssetRepair } from "@/lib/api";
+import {
+  type AssetClassificationOut,
+  type AssetClassName,
+  getAssetClassification,
+  getAssetDownloadUrl,
+  overrideAssetClassification,
+  triggerAssetRepair,
+} from "@/lib/api";
 import {
   applyClientSideRepair,
   buildExportFilename,
   type CameraPreset,
+  centerObjectXZ,
   cloneThreeObject,
+  computeMeshIntelligence,
   createDefaultDemoHumanoidGroup,
   createDefectiveDemoMesh,
   createStressTestMesh,
@@ -38,6 +47,7 @@ import {
   type ProjectionMode,
   type RepairOpName,
   resolveViewPieKey,
+  rotateObject90,
   selectLodStrategy,
   type ShadingMode,
   type ViewPieAction,
@@ -133,7 +143,12 @@ export function ViewportWorkspace() {
     obj: THREE.Object3D;
     title: string;
     meta: { format: string; fileSizeBytes: number | null; nativeFaceCounts?: NativeFaceCounts | null };
+    stats: MeshStats;
   } | null>(null);
+  const [compareOriginal, setCompareOriginal] = useState(false);
+  const [remoteClassification, setRemoteClassification] = useState<AssetClassificationOut | null>(
+    null,
+  );
   const [highlightedIssueCodes, setHighlightedIssueCodes] = useState<Set<string>>(() => new Set());
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [activeHotspotIndices, setActiveHotspotIndices] = useState<Record<string, number>>({});
@@ -152,9 +167,20 @@ export function ViewportWorkspace() {
   const [repairBanner, setRepairBanner] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
 
+  const displayRoot =
+    compareOriginal && originalSnapshot ? originalSnapshot.obj : rootObject;
+  const displayStats =
+    compareOriginal && originalSnapshot ? originalSnapshot.stats : stats;
+  const displayTitle =
+    compareOriginal && originalSnapshot ? `${originalSnapshot.title} (Original)` : assetTitle;
+
   const lod = useMemo(
-    () => selectLodStrategy(stats.triangleCount),
-    [stats.triangleCount],
+    () => selectLodStrategy(displayStats.triangleCount),
+    [displayStats.triangleCount],
+  );
+  const intelligence = useMemo(
+    () => computeMeshIntelligence(displayRoot, displayStats),
+    [displayRoot, displayStats],
   );
 
   const triggerPreset = useCallback((preset: CameraPreset) => {
@@ -190,7 +216,10 @@ export function ViewportWorkspace() {
           }
           return null;
         });
+        setCompareOriginal(false);
         setRepairBanner(null);
+      } else {
+        setCompareOriginal(false);
       }
       setHighlightedIssueCodes(
         new Set(inspected.issues.filter((i) => hasIssueGeometry(i)).map((i) => i.code)),
@@ -308,6 +337,14 @@ export function ViewportWorkspace() {
         const buf = await res.arrayBuffer();
         if (!cancelled) {
           await loadBufferAndPersist(buf, signed.filename, signed.size_bytes, true);
+        }
+        try {
+          const cls = await getAssetClassification(token, orgId, id);
+          if (!cancelled) {
+            setRemoteClassification(cls);
+          }
+        } catch {
+          // Optional Phase 2 classification may not exist yet on un-inferred assets
         }
       } catch (err) {
         if (!cancelled) {
@@ -469,10 +506,12 @@ export function ViewportWorkspace() {
       }
 
       if (!originalSnapshot) {
+        const snapObj = cloneThreeObject(rootObject);
         setOriginalSnapshot({
-          obj: cloneThreeObject(rootObject),
+          obj: snapObj,
           title: assetTitle,
           meta,
+          stats,
         });
       }
       const { repairedRoot, changes } = applyClientSideRepair(rootObject, ops);
@@ -495,7 +534,7 @@ export function ViewportWorkspace() {
     } finally {
       setRepairBusy(false);
     }
-  }, [assetId, assetTitle, meta, originalSnapshot, replaceObject, rootObject, selectedRepairOps]);
+  }, [assetId, assetTitle, meta, originalSnapshot, replaceObject, rootObject, selectedRepairOps, stats]);
 
   const handleRestoreOriginal = useCallback(() => {
     if (!originalSnapshot) return;
@@ -503,6 +542,57 @@ export function ViewportWorkspace() {
     replaceObject(restored, originalSnapshot.title, originalSnapshot.meta);
     updateActiveModelObject(restored, originalSnapshot.title, false);
   }, [originalSnapshot, replaceObject]);
+
+  const handleRotateAxis = useCallback(
+    (axis: "x" | "y" | "z", quarterTurns: 1 | -1 | 2) => {
+      if (!originalSnapshot) {
+        setOriginalSnapshot({
+          obj: cloneThreeObject(rootObject),
+          title: assetTitle,
+          meta,
+          stats,
+        });
+      }
+      const rotated = rotateObject90(rootObject, axis, quarterTurns);
+      replaceObject(rotated, assetTitle, meta, true);
+      updateActiveModelObject(rotated, assetTitle, true);
+      setRepairBanner(`Rotated ${quarterTurns * 90}° around ${axis.toUpperCase()} axis (baked).`);
+    },
+    [assetTitle, meta, originalSnapshot, replaceObject, rootObject, stats],
+  );
+
+  const handleCenterXZ = useCallback(() => {
+    if (!originalSnapshot) {
+      setOriginalSnapshot({
+        obj: cloneThreeObject(rootObject),
+        title: assetTitle,
+        meta,
+        stats,
+      });
+    }
+    const centered = centerObjectXZ(rootObject);
+    replaceObject(centered, assetTitle, meta, true);
+    updateActiveModelObject(centered, assetTitle, true);
+    setRepairBanner("Centered mesh onto X/Z origin (baked).");
+  }, [assetTitle, meta, originalSnapshot, replaceObject, rootObject, stats]);
+
+  const handleOverrideClass = useCallback(
+    async (cls: AssetClassName) => {
+      if (!assetId) return;
+      const token = window.sessionStorage.getItem("ai3d_access_token") ?? "";
+      const orgId = window.sessionStorage.getItem("ai3d_org_id") ?? "";
+      if (!token || !orgId) return;
+      try {
+        const updated = await overrideAssetClassification(token, orgId, assetId, {
+          classification: cls,
+        });
+        setRemoteClassification(updated);
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : "Failed to override classification.");
+      }
+    },
+    [assetId],
+  );
 
   const handleFocusIssue = useCallback(
     (issue: ViewportIssue, stepDelta = 0) => {
@@ -659,8 +749,8 @@ export function ViewportWorkspace() {
       <div className="relative flex-1 overflow-hidden">
         <Canvas dpr={lod.adaptiveDpr} gl={{ antialias: true, powerPreference: "high-performance" }}>
           <SceneContent
-            rootObject={rootObject}
-            stats={stats}
+            rootObject={displayRoot}
+            stats={displayStats}
             shadingMode={shadingMode}
             projectionMode={projectionMode}
             groundToFloor={groundToFloor}
@@ -689,6 +779,19 @@ export function ViewportWorkspace() {
           className="pointer-events-none absolute inset-0 shadow-[inset_0_0_90px_rgba(0,0,0,0.35)]"
         />
 
+        {compareOriginal && originalSnapshot ? (
+          <div className="pointer-events-auto absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded border border-amber-600/80 bg-[#222222]/95 px-3 py-1 text-[11px] text-amber-200 shadow-lg">
+            <span>Showing Original Snapshot</span>
+            <button
+              type="button"
+              onClick={() => setCompareOriginal(false)}
+              className="rounded bg-[#4772b3] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#5680c2]"
+            >
+              Show Modified
+            </button>
+          </div>
+        ) : null}
+
         {/* Classic Blender top-left translucent viewport text overlay */}
         <div className="pointer-events-none absolute top-3 left-3.5 z-10 flex flex-col gap-0.5 text-[11px] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
           <div className="flex items-center gap-2 font-medium text-[#e6e6e6]">
@@ -698,14 +801,14 @@ export function ViewportWorkspace() {
           </div>
           <span className="font-mono text-[10px] text-[#b8b8b8]">
             Tris:{" "}
-            {(stats.nativeFaceCounts
-              ? stats.nativeFaceCounts.triangles
-              : stats.triangleCount
+            {(displayStats.nativeFaceCounts
+              ? displayStats.nativeFaceCounts.triangles
+              : displayStats.triangleCount
             ).toLocaleString()}{" "}
-            | Quads: {stats.quadCount.toLocaleString()} | Edges:{" "}
-            {stats.edgeCount.toLocaleString()} | Verts:{" "}
-            {stats.vertexCount.toLocaleString()} | {stats.dimensions[0].toFixed(2)} ×{" "}
-            {stats.dimensions[1].toFixed(2)} × {stats.dimensions[2].toFixed(2)} m
+            | Quads: {displayStats.quadCount.toLocaleString()} | Edges:{" "}
+            {displayStats.edgeCount.toLocaleString()} | Verts:{" "}
+            {displayStats.vertexCount.toLocaleString()} | {displayStats.dimensions[0].toFixed(2)} ×{" "}
+            {displayStats.dimensions[1].toFixed(2)} × {displayStats.dimensions[2].toFixed(2)} m
           </span>
           {loadError ? (
             <div
@@ -720,9 +823,12 @@ export function ViewportWorkspace() {
         {/* Right contextual inspector (Blender N-Panel) */}
         <div className="absolute top-3 right-3 z-10">
           <InspectorPanel
-            assetTitle={assetTitle}
-            stats={stats}
+            assetTitle={displayTitle}
+            stats={displayStats}
             lod={lod}
+            intelligence={intelligence}
+            remoteClassification={remoteClassification}
+            onOverrideClass={assetId ? (cls) => void handleOverrideClass(cls) : undefined}
             fps={fps}
             groundToFloor={groundToFloor}
             collapsed={inspectorCollapsed}
@@ -733,6 +839,10 @@ export function ViewportWorkspace() {
             onToggleXrayDefects={() => setXrayMode((v) => !v)}
             activeHotspotIndices={activeHotspotIndices}
             onFocusIssue={handleFocusIssue}
+            onRotateAxis={handleRotateAxis}
+            onCenterXZ={handleCenterXZ}
+            compareOriginal={compareOriginal}
+            onToggleCompareOriginal={() => setCompareOriginal((v) => !v)}
             selectedRepairOps={selectedRepairOps}
             onToggleRepairOp={handleToggleRepairOp}
             onAutoFix={() => {
