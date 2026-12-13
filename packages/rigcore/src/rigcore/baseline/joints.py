@@ -8,6 +8,7 @@ from collections.abc import Mapping
 import numpy as np
 from numpy.typing import NDArray
 
+from rigcore.hierarchy import apply_rule_based_rolls
 from rigcore.schema import BoneRecord, Rig, RigProvenance, SkinBindingRef, TemplateName
 from rigcore.templates.humanoid import get_template
 
@@ -340,7 +341,7 @@ def fit_template_joints_from_landmarks(
             )
         )
 
-    return Rig(
+    rig = Rig(
         template=template,
         bones=bones,
         skin=SkinBindingRef(max_influences=8, file="weights.npz"),
@@ -350,3 +351,4 @@ def fit_template_joints_from_landmarks(
             input_sha256=input_sha256,
         ),
     )
+    return apply_rule_based_rolls(rig)

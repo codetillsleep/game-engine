@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from rigcore.hierarchy import compute_bone_local_transforms, rotation_matrix_to_gltf_quat
 from rigcore.retarget.maps import RetargetTarget, canonical_to_target
 from rigcore.schema import Rig, SparseSkinWeights, save_rig_json
 
@@ -79,14 +80,11 @@ def export_skinned_glb(
         if uv32.shape != (n_verts, 2):
             raise ValueError(f"uv must have shape {(n_verts, 2)}, got {uv32.shape}.")
 
-    # Column-major inverse bind matrices [J, 4, 4] for pure rest-head translations.
+    # Column-major inverse bind matrices [J, 4, 4] matching oriented bone world frames.
+    _, local_mats, inv_bind_mats = compute_bone_local_transforms(rig)
     ibm_chunks = bytearray()
-    for bone in rig.bones:
-        mat = np.eye(4, dtype=np.float32)
-        mat[0, 3] = -bone.head[0]
-        mat[1, 3] = -bone.head[1]
-        mat[2, 3] = -bone.head[2]
-        ibm_chunks.extend(np.ascontiguousarray(mat.T, dtype="<f4").tobytes())
+    for ibm in inv_bind_mats:
+        ibm_chunks.extend(np.ascontiguousarray(ibm.astype("<f4").T, dtype="<f4").tobytes())
 
     bin_buf = bytearray()
     buffer_views: list[dict[str, Any]] = []
@@ -202,19 +200,14 @@ def export_skinned_glb(
         {"name": "SkinnedMesh", "mesh": 0, "skin": 0},
     ]
     for bone in rig.bones:
-        if bone.parent is None:
-            trans = [float(bone.head[0]), float(bone.head[1]), float(bone.head[2])]
-        else:
-            p_bone = rig.bones[name_to_id[bone.parent]]
-            trans = [
-                float(bone.head[0] - p_bone.head[0]),
-                float(bone.head[1] - p_bone.head[1]),
-                float(bone.head[2] - p_bone.head[2]),
-            ]
+        local_m = local_mats[bone.id]
+        trans = [float(local_m[0, 3]), float(local_m[1, 3]), float(local_m[2, 3])]
+        qx, qy, qz, qw = rotation_matrix_to_gltf_quat(local_m[:3, :3])
         mapped_name = canonical_to_target(bone.name, target_naming) or bone.name
         node_obj: dict[str, Any] = {
             "name": mapped_name,
             "translation": trans,
+            "rotation": [qx, qy, qz, qw],
         }
         bone_children = children_map.get(bone.id)
         if bone_children:

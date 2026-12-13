@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -15,6 +16,7 @@ from blender_worker.observability import extract_trace_context
 _SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts" / "v1"
 _HEAT_SCRIPT = _SCRIPTS_DIR / "heat_diffusion_skin.py"
 _FBX_SCRIPT = _SCRIPTS_DIR / "export_rig_fbx.py"
+_VERIFY_SCRIPT = _SCRIPTS_DIR / "verify_rig_import.py"
 
 
 class BlenderRigError(RuntimeError):
@@ -148,3 +150,63 @@ def export_rig_fbx(
             engine_preset=engine_preset,
         )
         return {"output_fbx": str(out)}
+
+
+def verify_blender_rig_import(
+    input_rig_path: Path,
+    output_report_json: Path,
+    *,
+    blender_bin: str | None = None,
+    timeout_seconds: int = 120,
+) -> dict[str, Any]:
+    """Invoke headless Blender to verify bone axes (det > 0), hierarchy, and skin weights."""
+    resolved_bin = blender_bin or os.getenv("BLENDER_BIN", "/opt/blender/blender")
+    cmd = [
+        resolved_bin,
+        "--background",
+        "--factory-startup",
+        "--python",
+        str(_VERIFY_SCRIPT),
+        "--",
+        str(input_rig_path),
+        str(output_report_json),
+    ]
+    try:
+        proc = subprocess.run(  # noqa: S603
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise BlenderRigError(
+            f"Blender rig import check timed out after {timeout_seconds}s."
+        ) from exc
+    except OSError as exc:
+        raise BlenderRigError(f"Failed to invoke Blender binary: {exc}") from exc
+
+    if proc.returncode != 0 or not output_report_json.exists():
+        raise BlenderRigError(
+            f"Blender rig import verification failed (exit={proc.returncode}): "
+            f"{proc.stderr.strip()}"
+        )
+    loaded = json.loads(output_report_json.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise BlenderRigError("Invalid JSON report emitted by verify_rig_import.py.")
+    return loaded
+
+
+@celery_app.task(name="blender_worker.tasks.verify_rig_import", bind=True)
+def verify_rig_import_task(
+    self: Any,
+    *,
+    input_rig_path: str,
+    output_report_json: str,
+) -> dict[str, Any]:
+    """Celery task verifying imported GLB/FBX rig orientation & hierarchy in Blender."""
+    headers = getattr(self.request, "headers", None) or {}
+    ctx = extract_trace_context(headers)
+    tracer = trace.get_tracer(__name__)
+    with tracer.start_as_current_span("blender_worker.verify_rig_import", context=ctx):
+        return verify_blender_rig_import(Path(input_rig_path), Path(output_report_json))

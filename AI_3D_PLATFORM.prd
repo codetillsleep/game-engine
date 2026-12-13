@@ -251,8 +251,8 @@ Fallback: low model confidence => classical path (landmark-fitted template + Ble
 - [x] P3-08 Metrics: CD-J2J, CD-J2B, CD-B2B (normalized by bbox diag) vs landmark-template baseline
 - [x] P3-09 Per-joint confidence, calibrated
 ### M4 Hierarchy + roll
-- [ ] P3-10 Template-driven hierarchy; rule-based roll + learned residual; angular error metric
-- [ ] P3-11 Import tests in Blender, Unity, Unreal: no flipped axes
+- [x] P3-10 Template-driven hierarchy; rule-based roll + learned residual; angular error metric
+- [x] P3-11 Import tests in Blender, Unity, Unreal: no flipped axes
 ### M5 Skin weights
 - [ ] P3-12 Mesh-graph GNN / point-transformer with bone-token cross-attention
 - [ ] P3-13 Loss = weight error + sparsity + Laplacian smoothness + deformation-aware term (random poses)

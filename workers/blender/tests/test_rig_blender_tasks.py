@@ -13,11 +13,13 @@ from blender_worker.tasks.rig_skin import (
     BlenderRigError,
     compute_blender_heat_weights,
     export_skinned_glb_to_fbx,
+    verify_blender_rig_import,
 )
 
 _SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts" / "v1"
 _HEAT_SCRIPT = _SCRIPTS_DIR / "heat_diffusion_skin.py"
 _FBX_SCRIPT = _SCRIPTS_DIR / "export_rig_fbx.py"
+_VERIFY_SCRIPT = _SCRIPTS_DIR / "verify_rig_import.py"
 _RIGCORE_SRC = Path(__file__).resolve().parents[3] / "packages" / "rigcore" / "src"
 
 
@@ -25,6 +27,7 @@ def test_blender_rig_scripts_are_valid_python_and_use_bpy() -> None:
     for script_path, expected_tokens in (
         (_HEAT_SCRIPT, ("ARMATURE_AUTO", "np.savez_compressed")),
         (_FBX_SCRIPT, ("export_scene.fbx", "import_scene.gltf")),
+        (_VERIFY_SCRIPT, ("matrix_local", "determinant")),
     ):
         source = script_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(script_path))
@@ -102,3 +105,23 @@ def test_export_skinned_glb_to_fbx_and_error_handling(tmp_path: Path) -> None:
         pytest.raises(BlenderRigError, match="heat failed"),
     ):
         compute_blender_heat_weights(in_glb, tmp_path / "rig.json", tmp_path / "fail.npz")
+
+
+def test_verify_blender_rig_import_invokes_headless_script(tmp_path: Path) -> None:
+    in_glb = tmp_path / "rigged.glb"
+    report_json = tmp_path / "import_report.json"
+    in_glb.write_bytes(b"glTF")
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert "verify_rig_import.py" in " ".join(cmd)
+        report_json.write_text(
+            '{"passed": true, "bone_count": 24, "flipped_bones": []}',
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    with patch("blender_worker.tasks.rig_skin.subprocess.run", side_effect=_fake_run):
+        rep = verify_blender_rig_import(in_glb, report_json, blender_bin="/opt/blender/blender")
+    assert rep["passed"] is True
+    assert rep["bone_count"] == 24
+    assert rep["flipped_bones"] == []

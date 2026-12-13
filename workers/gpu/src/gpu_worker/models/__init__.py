@@ -26,6 +26,7 @@ from gpu_worker.models.ood import OODDetector, compute_auroc, compute_fpr_at_95_
 from gpu_worker.models.point_transformer import PointTransformerBackbone, PointTransformerBlock
 from gpu_worker.models.pointnet2 import FeaturePropagation, PointNetPPBackbone, SetAbstraction
 from gpu_worker.models.registry import ModelRegistry, ModelRegistryEntry, compute_config_hash
+from gpu_worker.models.roll_predictor import RollResidualNet, extract_bone_roll_features
 from gpu_worker.models.safetensors_io import (
     compute_file_sha256,
     load_verified_safetensors,
@@ -54,6 +55,7 @@ __all__ = [
     "PointTransformerBackbone",
     "PointTransformerBlock",
     "PoseOrientationModel",
+    "RollResidualNet",
     "SetAbstraction",
     "SparseVoxelConvBackbone",
     "TransformerJointDecoderNet",
@@ -64,6 +66,7 @@ __all__ = [
     "compute_ece",
     "compute_file_sha256",
     "compute_fpr_at_95_tpr",
+    "extract_bone_roll_features",
     "fit_temperature",
     "load_verified_safetensors",
     "predictions_to_hcore_rig",
