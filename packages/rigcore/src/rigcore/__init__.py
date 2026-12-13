@@ -1,5 +1,10 @@
-"""Shared rigging schema, templates, retargeting maps, and ground-truth canonicalizer."""
+"""Shared rigging schema, templates, baseline solver, validators, and GLB exporter."""
 
+from rigcore.baseline import (
+    REQUIRED_LANDMARK_IDS,
+    compute_classical_skin_weights,
+    fit_template_joints_from_landmarks,
+)
 from rigcore.canonicalize import (
     BatchCanonicalizationReport,
     CanonicalizationResult,
@@ -8,6 +13,7 @@ from rigcore.canonicalize import (
     canonicalize_ground_truth_rig,
     canonicalize_rig_batch,
 )
+from rigcore.export import export_rig_bundle, export_skinned_glb
 from rigcore.retarget import (
     BLENDER_RIGIFY_MAP,
     MIXAMO_MAP,
@@ -40,14 +46,29 @@ from rigcore.templates import (
     canonical_mirror_name,
     get_template,
 )
+from rigcore.validators import (
+    DEFORMATION_POSES_12,
+    DeformationSuiteReport,
+    PoseDeformationMetric,
+    PoseRotations,
+    RigValidationReport,
+    SeverityType,
+    ValidationCheck,
+    evaluate_lbs_pose,
+    render_pose_strip_png,
+    run_deformation_suite,
+    validate_rig,
+)
 
 __version__ = "0.1.0"
 
 __all__ = [
     "BLENDER_RIGIFY_MAP",
+    "DEFORMATION_POSES_12",
     "H_CORE_TEMPLATE",
     "H_FULL_TEMPLATE",
     "MIXAMO_MAP",
+    "REQUIRED_LANDMARK_IDS",
     "RETARGET_TABLES",
     "SCHEMA_VERSION",
     "UNITY_HUMANOID_MAP",
@@ -56,25 +77,39 @@ __all__ = [
     "BoneRecord",
     "BoneTemplateSpec",
     "CanonicalizationResult",
+    "DeformationSuiteReport",
+    "PoseDeformationMetric",
+    "PoseRotations",
     "RejectionCode",
     "RetargetTarget",
     "Rig",
     "RigProvenance",
     "RigTemplate",
+    "RigValidationReport",
+    "SeverityType",
     "SideType",
     "SkinBindingRef",
     "SourceRig",
     "SparseSkinWeights",
     "TemplateName",
+    "ValidationCheck",
     "__version__",
     "canonical_mirror_name",
     "canonical_to_target",
     "canonicalize_ground_truth_rig",
     "canonicalize_rig_batch",
+    "compute_classical_skin_weights",
     "compute_rig_sha256",
+    "evaluate_lbs_pose",
+    "export_rig_bundle",
+    "export_skinned_glb",
+    "fit_template_joints_from_landmarks",
     "get_template",
     "load_rig_json",
+    "render_pose_strip_png",
+    "run_deformation_suite",
     "save_rig_json",
     "target_to_canonical",
     "validate_retarget_maps",
+    "validate_rig",
 ]

@@ -242,10 +242,10 @@ Fallback: low model confidence => classical path (landmark-fitted template + Ble
 - [x] P3-01 Define H-Core / H-Full, naming, Unity Humanoid + Rigify maps (packages/rigcore)
 - [x] P3-02 Canonicalize ground-truth rigs onto templates; reject unmappable assets
 ### M2 Classical baseline end to end (SHIPS AS FALLBACK)
-- [ ] P3-03 Landmark-fitted template joints
-- [ ] P3-04 Blender heat-diffusion weights (headless worker, pinned Blender)
-- [ ] P3-05 Validators v1 (see below) + 12-pose deformation tests + pose-strip render
-- [ ] P3-06 Export GLB (skin+skeleton), FBX (via Blender), rig JSON
+- [x] P3-03 Landmark-fitted template joints
+- [x] P3-04 Blender heat-diffusion weights (headless worker, pinned Blender)
+- [x] P3-05 Validators v1 (see below) + 12-pose deformation tests + pose-strip render
+- [x] P3-06 Export GLB (skin+skeleton), FBX (via Blender), rig JSON
 ### M3 Joint prediction
 - [ ] P3-07 Template-conditioned H-Core joints: try (a) per-vertex offset voting + clustering, (b) transformer joint-token decoding
 - [ ] P3-08 Metrics: CD-J2J, CD-J2B, CD-B2B (normalized by bbox diag) vs landmark-template baseline
