@@ -882,4 +882,168 @@ describe("mesh inspector and procedural shading textures", () => {
     expect(changes).toHaveLength(0);
     expect(after.triangleCount).toBe(14);
   });
+
+  it("detects and stitches T-junction seams across coarse and dense patches", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0.0, 0.0, 0.0,   // 0
+          3.0, 0.0, 0.0,   // 1
+          1.5, 2.0, 0.0,   // 2 (coarse triangle top)
+          1.0, 0.0, 0.0,   // 3 (T-junction on edge 0->1 at t=1/3)
+          2.0, 0.0, 0.0,   // 4 (T-junction on edge 0->1 at t=2/3)
+          1.5, -1.5, 0.0,  // 5 (dense patch apex)
+        ]),
+        3,
+      ),
+    );
+    geom.setIndex([
+      0, 1, 2,
+      0, 5, 3,
+      3, 5, 4,
+      4, 5, 1,
+    ]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const before = inspectThreeObject(mesh, { format: "glb", fileSizeBytes: null });
+    const tjBefore = before.issues.find((i) => i.code === "T_JUNCTIONS");
+    expect(tjBefore).toBeDefined();
+    expect(tjBefore?.count).toBe(2);
+    expect(tjBefore?.highlightPoints?.length).toBeGreaterThan(0);
+    expect(tjBefore?.highlightEdges?.length).toBeGreaterThan(0);
+    expect(tjBefore?.hotspots?.length).toBeGreaterThan(0);
+
+    const { repairedRoot, changes } = applyClientSideRepair(mesh, ["stitch_t_junctions"]);
+    expect(changes.some((msg) => msg.includes("Stitched"))).toBe(true);
+
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.triangleCount).toBe(6);
+    expect(after.issues.map((i) => i.code)).not.toContain("T_JUNCTIONS");
+    expect(after.issues.map((i) => i.code)).not.toContain("DEGENERATE_FACES");
+    const openBefore = before.issues.find((i) => i.code === "OPEN_BOUNDARIES")?.count ?? 0;
+    const openAfter = after.issues.find((i) => i.code === "OPEN_BOUNDARIES")?.count ?? 0;
+    expect(openAfter).toBeLessThan(openBefore);
+  });
+
+  it("subdivides triangles conformally when 2 or 3 edges have T-junction splits", () => {
+    // 2-split-edge coarse triangle
+    const g2 = new THREE.BufferGeometry();
+    g2.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,    // 0
+          2, 0, 0,    // 1
+          0, 2, 0,    // 2
+          1, 0, 0,    // 3 (mid on 0->1)
+          1, -1, 0,   // 4
+          1, 1, 0,    // 5 (mid on 1->2)
+          2, 2, 0,    // 6
+        ]),
+        3,
+      ),
+    );
+    g2.setIndex([
+      0, 1, 2,
+      0, 4, 3,
+      3, 4, 1,
+      1, 6, 5,
+      5, 6, 2,
+    ]);
+    const res2 = applyClientSideRepair(new THREE.Mesh(g2, new THREE.MeshStandardMaterial()), [
+      "stitch_t_junctions",
+    ]);
+    const after2 = inspectThreeObject(res2.repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after2.triangleCount).toBe(7);
+    expect(after2.issues.map((i) => i.code)).not.toContain("T_JUNCTIONS");
+    expect(after2.issues.map((i) => i.code)).not.toContain("DEGENERATE_FACES");
+
+    // 3-split-edge coarse triangle
+    const g3 = new THREE.BufferGeometry();
+    g3.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,    // 0
+          2, 0, 0,    // 1
+          0, 2, 0,    // 2
+          1, 0, 0,    // 3 (mid on 0->1)
+          1, -1, 0,   // 4
+          1, 1, 0,    // 5 (mid on 1->2)
+          2, 2, 0,    // 6
+          0, 1, 0,    // 7 (mid on 2->0)
+          -1, 1, 0,   // 8
+        ]),
+        3,
+      ),
+    );
+    g3.setIndex([
+      0, 1, 2,
+      0, 4, 3,
+      3, 4, 1,
+      1, 6, 5,
+      5, 6, 2,
+      2, 8, 7,
+      7, 8, 0,
+    ]);
+    const res3 = applyClientSideRepair(new THREE.Mesh(g3, new THREE.MeshStandardMaterial()), [
+      "stitch_t_junctions",
+    ]);
+    const after3 = inspectThreeObject(res3.repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after3.triangleCount).toBe(10);
+    expect(after3.issues.map((i) => i.code)).not.toContain("T_JUNCTIONS");
+    expect(after3.issues.map((i) => i.code)).not.toContain("DEGENERATE_FACES");
+  });
+
+  it("fixes inverted winding across a T-junction seam after stitching into one manifold sheet", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0.0, 0.0, 0.0,   // 0
+          3.0, 0.0, 0.0,   // 1
+          1.5, 4.0, 0.0,   // 2 (larger coarse +Z triangle, area=6.0)
+          1.0, 0.0, 0.0,   // 3
+          2.0, 0.0, 0.0,   // 4
+          1.5, -1.5, 0.0,  // 5 (smaller dense -Z patch, total area=2.25)
+        ]),
+        3,
+      ),
+    );
+    // Dense patch faces are intentionally inverted (-Z)
+    geom.setIndex([
+      0, 1, 2,
+      0, 3, 5,
+      3, 4, 5,
+      4, 1, 5,
+    ]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot } = applyClientSideRepair(mesh, ["stitch_t_junctions", "fix_winding"]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.triangleCount).toBe(6);
+    expect(after.issues.map((i) => i.code)).not.toContain("T_JUNCTIONS");
+
+    const rMesh = repairedRoot as THREE.Mesh;
+    const pos = rMesh.geometry.getAttribute("position");
+    const idx = rMesh.geometry.getIndex()!;
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    const c = new THREE.Vector3();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    for (let t = 0; t < 6; t += 1) {
+      a.fromBufferAttribute(pos, idx.getX(t * 3));
+      b.fromBufferAttribute(pos, idx.getX(t * 3 + 1));
+      c.fromBufferAttribute(pos, idx.getX(t * 3 + 2));
+      e1.subVectors(b, a);
+      e2.subVectors(c, a);
+      n.crossVectors(e1, e2).normalize();
+      expect(n.z).toBeGreaterThan(0.99);
+    }
+  });
 });

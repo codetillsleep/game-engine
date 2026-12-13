@@ -157,6 +157,7 @@ export function ViewportWorkspace() {
       new Set<RepairOpName>([
         "merge_duplicates",
         "drop_degenerate",
+        "stitch_t_junctions",
         "split_non_manifold",
         "drop_loose_parts",
         "fill_small_holes",
@@ -850,6 +851,7 @@ export function ViewportWorkspace() {
             }}
             repairBusy={repairBusy}
             canRestoreOriginal={originalSnapshot !== null}
+            originalScore={originalSnapshot?.stats.rigReadiness.score ?? null}
             onRestoreOriginal={handleRestoreOriginal}
             repairBanner={repairBanner}
           />

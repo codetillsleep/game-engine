@@ -21,6 +21,7 @@ from meshcore.repair import (
     merge_duplicates,
     repair_mesh,
     split_non_manifold,
+    stitch_t_junctions,
 )
 
 
@@ -285,3 +286,36 @@ def test_fix_winding_preserves_majority_orientation_on_open_shell() -> None:
     assert entry.applied is True
     assert entry.details["flipped_faces"] == 1
     assert np.all(fixed.face_normals[:, 2] > 0.99)
+
+
+def test_stitch_t_junctions_connects_coarse_and_dense_patches() -> None:
+    verts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [1.5, 2.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [1.5, -1.5, 0.0],
+        ]
+    )
+    faces = np.array(
+        [
+            [0, 1, 2],
+            [0, 5, 3],
+            [3, 5, 4],
+            [4, 5, 1],
+        ]
+    )
+    mesh = _canonical_from_arrays(verts, faces)
+    before_rep = analyze_mesh(mesh)
+
+    repaired, entry = stitch_t_junctions(mesh)
+    assert entry.applied is True
+    assert int(entry.details["stitched_vertices"]) >= 2
+    assert repaired.faces.shape[0] == 6
+
+    after_rep = analyze_mesh(repaired)
+    assert after_rep.topology.is_manifold is True
+    assert after_rep.topology.degenerate_face_count == 0
+    assert after_rep.topology.boundary_edge_count < before_rep.topology.boundary_edge_count

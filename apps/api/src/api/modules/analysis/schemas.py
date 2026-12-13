@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 RepairOpName = Literal[
     "merge_duplicates",
     "drop_degenerate",
+    "stitch_t_junctions",
     "split_non_manifold",
     "drop_loose_parts",
     "fill_small_holes",

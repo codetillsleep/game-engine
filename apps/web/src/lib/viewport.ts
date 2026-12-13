@@ -20,6 +20,7 @@ export type LodTier = "full" | "preview" | "decimated";
 export type RepairOpName =
   | "merge_duplicates"
   | "drop_degenerate"
+  | "stitch_t_junctions"
   | "split_non_manifold"
   | "drop_loose_parts"
   | "fill_small_holes"
@@ -271,6 +272,7 @@ export const ISSUE_COLORS: Record<string, string> = {
   NON_MANIFOLD_EDGES: "#ff2e63",
   DEGENERATE_FACES: "#ef4444",
   OPEN_BOUNDARIES: "#f59e0b",
+  T_JUNCTIONS: "#14b8a6",
   LOOSE_PARTS: "#a855f7",
   DUPLICATE_VERTICES: "#22d3ee",
 };
@@ -555,6 +557,260 @@ function isStrayLooseShell(compFaces: number, maxCompFaces: number): boolean {
   return compFaces <= 2 && compFaces * 5 <= maxCompFaces;
 }
 
+interface BoundaryEdgeRecord {
+  cu: number;
+  cv: number;
+  rawU: number;
+  rawV: number;
+}
+
+interface TJunctionHit {
+  canonVert: number;
+  t: number;
+}
+
+function findBoundaryTJunctions(
+  canonVerts: Array<[number, number, number]>,
+  boundaryDirEdges: BoundaryEdgeRecord[],
+): {
+  splitsByDirEdge: Map<string, TJunctionHit[]>;
+  hitEdges: BoundaryEdgeRecord[];
+  totalHits: number;
+} {
+  const splitsByDirEdge = new Map<string, TJunctionHit[]>();
+  const hitEdges: BoundaryEdgeRecord[] = [];
+  if (boundaryDirEdges.length === 0 || canonVerts.length < 3) {
+    return { splitsByDirEdge, hitEdges, totalHits: 0 };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (const cv of canonVerts) {
+    if (cv[0] < minX) minX = cv[0];
+    if (cv[1] < minY) minY = cv[1];
+    if (cv[2] < minZ) minZ = cv[2];
+    if (cv[0] > maxX) maxX = cv[0];
+    if (cv[1] > maxY) maxY = cv[1];
+    if (cv[2] > maxZ) maxZ = cv[2];
+  }
+  const bboxDiag = Math.max(Math.hypot(maxX - minX, maxY - minY, maxZ - minZ), 1e-3);
+
+  const boundarySet = new Set<number>();
+  for (const e of boundaryDirEdges) {
+    boundarySet.add(e.cu);
+    boundarySet.add(e.cv);
+  }
+  const boundaryVerts = Array.from(boundarySet);
+  if (boundaryVerts.length < 3) {
+    return { splitsByDirEdge, hitEdges, totalHits: 0 };
+  }
+
+  const cellSize = Math.max(bboxDiag * 0.03, 1e-3);
+  const grid = new Map<string, number[]>();
+  for (const cv of boundaryVerts) {
+    const p = canonVerts[cv];
+    if (!p) continue;
+    const gx = Math.floor(p[0] / cellSize);
+    const gy = Math.floor(p[1] / cellSize);
+    const gz = Math.floor(p[2] / cellSize);
+    const gk = `${gx},${gy},${gz}`;
+    const bucket = grid.get(gk);
+    if (bucket) bucket.push(cv);
+    else grid.set(gk, [cv]);
+  }
+
+  let totalHits = 0;
+
+  for (const edge of boundaryDirEdges) {
+    const va = canonVerts[edge.cu];
+    const vb = canonVerts[edge.cv];
+    if (!va || !vb) continue;
+
+    const dx = vb[0] - va[0];
+    const dy = vb[1] - va[1];
+    const dz = vb[2] - va[2];
+    const lenSq = dx * dx + dy * dy + dz * dz;
+    const len = Math.sqrt(lenSq);
+    if (len <= 1e-6) continue;
+
+    const tol = Math.min(
+      Math.max(len * 0.015, 1.5e-4),
+      Math.max(bboxDiag * 0.0025, 4e-4),
+    );
+    const tolSq = tol * tol;
+
+    const exMin = Math.min(va[0], vb[0]) - tol;
+    const eyMin = Math.min(va[1], vb[1]) - tol;
+    const ezMin = Math.min(va[2], vb[2]) - tol;
+    const exMax = Math.max(va[0], vb[0]) + tol;
+    const eyMax = Math.max(va[1], vb[1]) + tol;
+    const ezMax = Math.max(va[2], vb[2]) + tol;
+
+    const cx0 = Math.floor(exMin / cellSize);
+    const cy0 = Math.floor(eyMin / cellSize);
+    const cz0 = Math.floor(ezMin / cellSize);
+    const cx1 = Math.floor(exMax / cellSize);
+    const cy1 = Math.floor(eyMax / cellSize);
+    const cz1 = Math.floor(ezMax / cellSize);
+
+    const spanMax = Math.max(cx1 - cx0, cy1 - cy0, cz1 - cz0);
+    const candidates: number[] = [];
+    if (spanMax <= 8) {
+      for (let gx = cx0; gx <= cx1; gx += 1) {
+        for (let gy = cy0; gy <= cy1; gy += 1) {
+          for (let gz = cz0; gz <= cz1; gz += 1) {
+            const bucket = grid.get(`${gx},${gy},${gz}`);
+            if (bucket) {
+              for (const cp of bucket) candidates.push(cp);
+            }
+          }
+        }
+      }
+    } else {
+      for (const cp of boundaryVerts) candidates.push(cp);
+    }
+
+    const rawHits: Array<TJunctionHit & { perpSq: number }> = [];
+    for (const cp of candidates) {
+      if (cp === edge.cu || cp === edge.cv) continue;
+      const vp = canonVerts[cp];
+      if (!vp) continue;
+      if (vp[0] < exMin || vp[0] > exMax || vp[1] < eyMin || vp[1] > eyMax || vp[2] < ezMin || vp[2] > ezMax) {
+        continue;
+      }
+
+      const px = vp[0] - va[0];
+      const py = vp[1] - va[1];
+      const pz = vp[2] - va[2];
+      const dASq = px * px + py * py + pz * pz;
+      const qx = vp[0] - vb[0];
+      const qy = vp[1] - vb[1];
+      const qz = vp[2] - vb[2];
+      const dBSq = qx * qx + qy * qy + qz * qz;
+      if (dASq <= 1e-8 || dBSq <= 1e-8) continue;
+
+      const t = (px * dx + py * dy + pz * dz) / lenSq;
+      if (t <= 0.01 || t >= 0.99) continue;
+
+      const rx = px - t * dx;
+      const ry = py - t * dy;
+      const rz = pz - t * dz;
+      const perpSq = rx * rx + ry * ry + rz * rz;
+      if (perpSq <= tolSq) {
+        rawHits.push({ canonVert: cp, t, perpSq });
+      }
+    }
+
+    if (rawHits.length === 0) continue;
+    rawHits.sort((x, y) => x.t - y.t || x.perpSq - y.perpSq);
+
+    const deduped: TJunctionHit[] = [];
+    for (const hit of rawHits) {
+      const prev = deduped[deduped.length - 1];
+      if (prev && Math.abs(hit.t - prev.t) < 1e-4) continue;
+      deduped.push({ canonVert: hit.canonVert, t: hit.t });
+    }
+    if (deduped.length > 0) {
+      splitsByDirEdge.set(`${edge.cu}:${edge.cv}`, deduped);
+      hitEdges.push(edge);
+      totalHits += deduped.length;
+    }
+  }
+
+  return { splitsByDirEdge, hitEdges, totalHits };
+}
+
+function subdivideTriangleByEdgeSplits(
+  a: number,
+  b: number,
+  c: number,
+  sAB: number[],
+  sBC: number[],
+  sCA: number[],
+): Array<[number, number, number]> {
+  const splitCount = (sAB.length > 0 ? 1 : 0) + (sBC.length > 0 ? 1 : 0) + (sCA.length > 0 ? 1 : 0);
+  if (splitCount === 0) {
+    return [[a, b, c]];
+  }
+
+  if (splitCount === 1) {
+    let u = a;
+    let v = b;
+    let opp = c;
+    let splits = sAB;
+    if (sBC.length > 0) {
+      u = b;
+      v = c;
+      opp = a;
+      splits = sBC;
+    } else if (sCA.length > 0) {
+      u = c;
+      v = a;
+      opp = b;
+      splits = sCA;
+    }
+    const chain = [u, ...splits, v];
+    const out: Array<[number, number, number]> = [];
+    for (let i = 0; i < chain.length - 1; i += 1) {
+      out.push([chain[i] as number, chain[i + 1] as number, opp]);
+    }
+    return out;
+  }
+
+  if (splitCount === 2) {
+    // Rotate so edge C -> A is the unsplit edge, while A -> B and B -> C have splits.
+    let cA = a;
+    let cB = b;
+    let cC = c;
+    let firstSplits = sAB;
+    let secondSplits = sBC;
+    if (sAB.length === 0) {
+      cA = b;
+      cB = c;
+      cC = a;
+      firstSplits = sBC;
+      secondSplits = sCA;
+    } else if (sBC.length === 0) {
+      cA = c;
+      cB = a;
+      cC = b;
+      firstSplits = sCA;
+      secondSplits = sAB;
+    }
+
+    const out: Array<[number, number, number]> = [];
+    const abPrefix = [cA, ...firstSplits];
+    for (let i = 0; i < abPrefix.length - 1; i += 1) {
+      out.push([abPrefix[i] as number, abPrefix[i + 1] as number, cC]);
+    }
+    const pivot = firstSplits[firstSplits.length - 1] as number;
+    const bcChain = [cB, ...secondSplits, cC];
+    for (let i = 0; i < bcChain.length - 1; i += 1) {
+      out.push([bcChain[i] as number, bcChain[i + 1] as number, pivot]);
+    }
+    return out;
+  }
+
+  // All 3 edges have splits: split at each edge's middle point and recurse into <=2-split corners.
+  const mAB = Math.floor(sAB.length / 2);
+  const mBC = Math.floor(sBC.length / 2);
+  const mCA = Math.floor(sCA.length / 2);
+  const pAB = sAB[mAB] as number;
+  const pBC = sBC[mBC] as number;
+  const pCA = sCA[mCA] as number;
+
+  return [
+    [pAB, pBC, pCA],
+    ...subdivideTriangleByEdgeSplits(a, pAB, pCA, sAB.slice(0, mAB), [], sCA.slice(mCA + 1)),
+    ...subdivideTriangleByEdgeSplits(b, pBC, pAB, sBC.slice(0, mBC), [], sAB.slice(mAB + 1)),
+    ...subdivideTriangleByEdgeSplits(c, pCA, pBC, sCA.slice(0, mCA), [], sBC.slice(mBC + 1)),
+  ];
+}
+
 export function parseObjFaceCounts(objText: string): NativeFaceCounts {
   let triangles = 0;
   let quads = 0;
@@ -784,6 +1040,7 @@ export function inspectThreeObject(
   let degenerateFaces = 0;
   let nonManifoldEdges = 0;
   let boundaryEdges = 0;
+  let tJunctionCount = 0;
   let duplicateVerts = 0;
   let looseShells = 0;
   let edgeCount = 0;
@@ -794,6 +1051,8 @@ export function inspectThreeObject(
   const nmPoints: number[] = [];
   const nmEdges: number[] = [];
   const boundaryEdgesBuf: number[] = [];
+  const tjPoints: number[] = [];
+  const tjEdges: number[] = [];
   const dupPoints: number[] = [];
   const looseTris: number[] = [];
 
@@ -818,6 +1077,8 @@ export function inspectThreeObject(
 
       // Coincident vertex key -> canonical integer ID per mesh.
       const posKeyToCanon = new Map<string, number>();
+      const canonVerts: Array<[number, number, number]> = [];
+      const canonToRawVert: number[] = [];
       const vertToCanon = new Int32Array(pos.count);
       const seenPosNorm = new Set<string>();
       for (let vi = 0; vi < pos.count; vi += 1) {
@@ -827,8 +1088,10 @@ export function inspectThreeObject(
         const pk = posKey(x, y, z);
         let cid = posKeyToCanon.get(pk);
         if (cid === undefined) {
-          cid = posKeyToCanon.size;
+          cid = canonVerts.length;
           posKeyToCanon.set(pk, cid);
+          canonVerts.push([x, y, z]);
+          canonToRawVert.push(vi);
         }
         vertToCanon[vi] = cid;
 
@@ -843,7 +1106,10 @@ export function inspectThreeObject(
       }
 
       const isIndexed = Boolean(index);
-      const edgeCounts = new Map<string, { count: number; ua: number; ub: number }>();
+      const edgeCounts = new Map<
+        string,
+        { count: number; cu: number; cv: number; ua: number; ub: number }
+      >();
       const topoEdgeCounts = new Map<string, { count: number; ua: number; ub: number }>();
       const canonTriAdj = new Map<number, number[]>();
       const isDegen = new Uint8Array(triLen);
@@ -886,7 +1152,7 @@ export function inspectThreeObject(
           if (rec) {
             rec.count += 1;
           } else {
-            edgeCounts.set(ek, { count: 1, ua: rawU, ub: rawV });
+            edgeCounts.set(ek, { count: 1, cu: u, cv: v, ua: rawU, ub: rawV });
           }
 
           if (isIndexed && rawU !== rawV) {
@@ -912,9 +1178,11 @@ export function inspectThreeObject(
 
       edgeCount += edgeCounts.size;
 
+      const meshBoundaryDirEdges: BoundaryEdgeRecord[] = [];
       for (const rec of edgeCounts.values()) {
         if (rec.count === 1) {
           boundaryEdges += 1;
+          meshBoundaryDirEdges.push({ cu: rec.cu, cv: rec.cv, rawU: rec.ua, rawV: rec.ub });
           pushWorldEdge(boundaryEdgesBuf, pos, rec.ua, rec.ub, meshObj.matrixWorld, tmpA, tmpB);
         } else if (!isIndexed && rec.count > 2) {
           nonManifoldEdges += 1;
@@ -930,6 +1198,30 @@ export function inspectThreeObject(
             pushWorldEdge(nmEdges, pos, rec.ua, rec.ub, meshObj.matrixWorld, tmpA, tmpB);
             pushWorldPoint(nmPoints, pos, rec.ua, meshObj.matrixWorld, tmpA);
             pushWorldPoint(nmPoints, pos, rec.ub, meshObj.matrixWorld, tmpA);
+          }
+        }
+      }
+      if (meshBoundaryDirEdges.length > 0) {
+        const tj = findBoundaryTJunctions(canonVerts, meshBoundaryDirEdges);
+        if (tj.totalHits > 0) {
+          tJunctionCount += tj.totalHits;
+          for (const hitEdge of tj.hitEdges) {
+            pushWorldEdge(
+              tjEdges,
+              pos,
+              hitEdge.rawU,
+              hitEdge.rawV,
+              meshObj.matrixWorld,
+              tmpA,
+              tmpB,
+            );
+            const hits = tj.splitsByDirEdge.get(`${hitEdge.cu}:${hitEdge.cv}`) ?? [];
+            for (const hit of hits) {
+              const rawV = canonToRawVert[hit.canonVert];
+              if (rawV !== undefined) {
+                pushWorldPoint(tjPoints, pos, rawV, meshObj.matrixWorld, tmpA);
+              }
+            }
           }
         }
       }
@@ -1074,6 +1366,24 @@ export function inspectThreeObject(
       message: `${boundaryEdges} open boundary edge(s) detected.`,
     });
     deductions += 10;
+  }
+  if (tJunctionCount > 0) {
+    const hotspots = clusterDefectHotspots([tjPoints, tjEdges], clusterRadius);
+    const bounds = computeFocusBounds(tjPoints, tjEdges);
+    issues.push({
+      code: "T_JUNCTIONS",
+      severity: "warn",
+      count: tJunctionCount,
+      repairOp: "stitch_t_junctions",
+      highlightPoints: tjPoints,
+      highlightEdges: tjEdges,
+      highlightColor: ISSUE_COLORS.T_JUNCTIONS,
+      focusCenter: hotspots[0]?.center ?? bounds?.center,
+      focusRadius: hotspots[0]?.radius ?? bounds?.radius,
+      hotspots,
+      message: `${tJunctionCount} T-junction seam vertex/vertices sitting on open edges (unwelded).`,
+    });
+    deductions += Math.min(15, Math.ceil(tJunctionCount / 2) + 3);
   }
   if (duplicateVerts > 0) {
     const hotspots = clusterDefectHotspots([dupPoints], clusterRadius);
@@ -1625,6 +1935,174 @@ function repairBufferGeometry(
     const dropped = before - tris.length;
     if (dropped > 0) {
       changes.push(`Dropped ${dropped} degenerate triangle(s).`);
+    }
+  }
+
+  if (ops.has("stitch_t_junctions") && tris.length > 0) {
+    let totalSplits = 0;
+    let totalEdgesSplit = 0;
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      const posToCanon = new Map<string, number>();
+      const canonVerts: Array<[number, number, number]> = [];
+      const canonToOrigVert: number[] = [];
+      const oldToCanon = verts.map((v, origIdx) => {
+        const k = posKey(v[0], v[1], v[2], 1e5);
+        let cid = posToCanon.get(k);
+        if (cid === undefined) {
+          cid = canonVerts.length;
+          posToCanon.set(k, cid);
+          canonVerts.push(v);
+          canonToOrigVert.push(origIdx);
+        }
+        return cid;
+      });
+
+      const edgeMap = new Map<string, { count: number; rec: BoundaryEdgeRecord }>();
+      for (const [a, b, c] of tris) {
+        const ca = oldToCanon[a] ?? 0;
+        const cb = oldToCanon[b] ?? 0;
+        const cc = oldToCanon[c] ?? 0;
+        for (const [cu, cv, rawU, rawV] of [
+          [ca, cb, a, b],
+          [cb, cc, b, c],
+          [cc, ca, c, a],
+        ] as Array<[number, number, number, number]>) {
+          if (cu === cv) continue;
+          const ek = cu < cv ? `${cu}:${cv}` : `${cv}:${cu}`;
+          const existing = edgeMap.get(ek);
+          if (existing) {
+            existing.count += 1;
+          } else {
+            edgeMap.set(ek, { count: 1, rec: { cu, cv, rawU, rawV } });
+          }
+        }
+      }
+
+      const boundaryDirEdges: BoundaryEdgeRecord[] = [];
+      for (const item of edgeMap.values()) {
+        if (item.count === 1) {
+          boundaryDirEdges.push(item.rec);
+        }
+      }
+
+      const { splitsByDirEdge } = findBoundaryTJunctions(canonVerts, boundaryDirEdges);
+      if (splitsByDirEdge.size === 0) break;
+
+      let passSplits = 0;
+      const nextTris: Array<[number, number, number]> = [];
+
+      const resolveSplitVertex = (
+        uIdx: number,
+        vIdx: number,
+        hit: TJunctionHit,
+      ): number => {
+        const origP = canonToOrigVert[hit.canonVert] ?? uIdx;
+        if (!uvs) {
+          return origP;
+        }
+        const uvU = uvs[uIdx] ?? [0, 0];
+        const uvV = uvs[vIdx] ?? [0, 0];
+        const uvOrig = uvs[origP] ?? [0, 0];
+        const interpU = uvU[0] + (uvV[0] - uvU[0]) * hit.t;
+        const interpV = uvU[1] + (uvV[1] - uvU[1]) * hit.t;
+        if (Math.hypot(uvOrig[0] - interpU, uvOrig[1] - interpV) <= 1e-3) {
+          return origP;
+        }
+
+        const newIdx = verts.length;
+        const vp = verts[origP] ?? [0, 0, 0];
+        verts.push([vp[0], vp[1], vp[2]]);
+        uvs.push([interpU, interpV]);
+        if (normals) {
+          const nu = normals[uIdx] ?? [0, 1, 0];
+          const nv = normals[vIdx] ?? [0, 1, 0];
+          const lx = nu[0] + (nv[0] - nu[0]) * hit.t;
+          const ly = nu[1] + (nv[1] - nu[1]) * hit.t;
+          const lz = nu[2] + (nv[2] - nu[2]) * hit.t;
+          const lLen = Math.hypot(lx, ly, lz);
+          normals.push(lLen > 1e-9 ? [lx / lLen, ly / lLen, lz / lLen] : [0, 1, 0]);
+        }
+        if (colors) {
+          const colU = colors[uIdx] ?? [1, 1, 1];
+          const colV = colors[vIdx] ?? [1, 1, 1];
+          colors.push([
+            colU[0] + (colV[0] - colU[0]) * hit.t,
+            colU[1] + (colV[1] - colU[1]) * hit.t,
+            colU[2] + (colV[2] - colU[2]) * hit.t,
+          ]);
+        }
+        return newIdx;
+      };
+
+      for (const tri of tris) {
+        const [a, b, c] = tri;
+        const ca = oldToCanon[a] ?? 0;
+        const cb = oldToCanon[b] ?? 0;
+        const cc = oldToCanon[c] ?? 0;
+
+        const hitsAB = splitsByDirEdge.get(`${ca}:${cb}`);
+        const hitsBC = splitsByDirEdge.get(`${cb}:${cc}`);
+        const hitsCA = splitsByDirEdge.get(`${cc}:${ca}`);
+        if (!hitsAB && !hitsBC && !hitsCA) {
+          nextTris.push(tri);
+          continue;
+        }
+
+        const savedVertsLen = verts.length;
+        const sAB = hitsAB ? hitsAB.map((h) => resolveSplitVertex(a, b, h)) : [];
+        const sBC = hitsBC ? hitsBC.map((h) => resolveSplitVertex(b, c, h)) : [];
+        const sCA = hitsCA ? hitsCA.map((h) => resolveSplitVertex(c, a, h)) : [];
+
+        const origVa = verts[a] as [number, number, number];
+        const origVb = verts[b] as [number, number, number];
+        const origVc = verts[c] as [number, number, number];
+        const origNorm = computeFaceNormal(origVa, origVb, origVc);
+
+        const subTris = subdivideTriangleByEdgeSplits(a, b, c, sAB, sBC, sCA);
+        let allSubValid = true;
+        for (const [sa, sb, sc] of subTris) {
+          const va = verts[sa];
+          const vb = verts[sb];
+          const vc = verts[sc];
+          if (!va || !vb || !vc || triangleArea(va, vb, vc) <= 1e-10) {
+            allSubValid = false;
+            break;
+          }
+          const sn = computeFaceNormal(va, vb, vc);
+          const dot = sn[0] * origNorm[0] + sn[1] * origNorm[1] + sn[2] * origNorm[2];
+          if (dot <= 0.05) {
+            allSubValid = false;
+            break;
+          }
+        }
+
+        if (allSubValid) {
+          for (const st of subTris) {
+            nextTris.push(st);
+          }
+          const edgeHitsHere = (hitsAB ? 1 : 0) + (hitsBC ? 1 : 0) + (hitsCA ? 1 : 0);
+          totalEdgesSplit += edgeHitsHere;
+          const vertHitsHere = sAB.length + sBC.length + sCA.length;
+          totalSplits += vertHitsHere;
+          passSplits += vertHitsHere;
+        } else {
+          verts.length = savedVertsLen;
+          if (normals) normals.length = savedVertsLen;
+          if (uvs) uvs.length = savedVertsLen;
+          if (colors) colors.length = savedVertsLen;
+          nextTris.push(tri);
+        }
+      }
+
+      tris = nextTris;
+      if (passSplits === 0) break;
+    }
+
+    if (totalSplits > 0) {
+      changes.push(
+        `Stitched ${totalSplits} T-junction vertex/vertices across ${totalEdgesSplit} edge(s).`,
+      );
     }
   }
 

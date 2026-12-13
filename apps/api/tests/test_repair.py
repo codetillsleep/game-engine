@@ -145,14 +145,14 @@ def test_repair_creates_new_version_idempotent_and_preserves_v1(
 
     r1 = repair_client.post(
         f"/v1/assets/{asset.id}:repair",
-        json={"operations": ["drop_degenerate", "fix_winding"]},
+        json={"operations": ["drop_degenerate", "stitch_t_junctions", "fix_winding"]},
         headers={**_headers(token, org_id), "Idempotency-Key": "rep-key-1"},
     )
     assert r1.status_code == 202
     body1 = r1.json()
     assert body1["source_version_id"] == v1.id
     assert body1["target_version_number"] == 2
-    assert body1["operations"] == ["drop_degenerate", "fix_winding"]
+    assert body1["operations"] == ["drop_degenerate", "stitch_t_junctions", "fix_winding"]
     assert len(dispatcher.dispatched) == 1
     assert dispatcher.dispatched[0][0] == "cpu_worker.tasks.repair_asset"
 
@@ -165,7 +165,7 @@ def test_repair_creates_new_version_idempotent_and_preserves_v1(
     # Idempotency replay does not create v3 or dispatch again
     r2 = repair_client.post(
         f"/v1/assets/{asset.id}:repair",
-        json={"operations": ["drop_degenerate", "fix_winding"]},
+        json={"operations": ["drop_degenerate", "stitch_t_junctions", "fix_winding"]},
         headers={**_headers(token, org_id), "Idempotency-Key": "rep-key-1"},
     )
     assert r2.status_code == 202

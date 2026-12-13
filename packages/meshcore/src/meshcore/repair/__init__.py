@@ -17,6 +17,7 @@ from meshcore.repair.ops import (
     merge_duplicates,
     repair_mesh,
     split_non_manifold,
+    stitch_t_junctions,
 )
 
 __all__ = [
@@ -34,4 +35,5 @@ __all__ = [
     "merge_duplicates",
     "repair_mesh",
     "split_non_manifold",
+    "stitch_t_junctions",
 ]

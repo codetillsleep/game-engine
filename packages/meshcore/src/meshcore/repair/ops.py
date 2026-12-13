@@ -16,6 +16,7 @@ from meshcore.canonical import CanonicalMesh, CanonicalMeta, compute_canonical_h
 RepairOpName = Literal[
     "merge_duplicates",
     "drop_degenerate",
+    "stitch_t_junctions",
     "split_non_manifold",
     "drop_loose_parts",
     "fill_small_holes",
@@ -25,6 +26,7 @@ RepairOpName = Literal[
 REPAIR_OPERATIONS: tuple[RepairOpName, ...] = (
     "merge_duplicates",
     "drop_degenerate",
+    "stitch_t_junctions",
     "split_non_manifold",
     "drop_loose_parts",
     "fill_small_holes",
@@ -375,6 +377,251 @@ def drop_degenerate(
         applied=True,
         summary=f"Dropped {dropped} degenerate triangle(s).",
         details={"dropped_faces": dropped, "remaining_faces": int(comp_faces.shape[0])},
+    )
+
+
+def _subdivide_triangle_by_edge_splits(
+    a: int,
+    b: int,
+    c: int,
+    s_ab: list[int],
+    s_bc: list[int],
+    s_ca: list[int],
+) -> list[tuple[int, int, int]]:
+    """Conformally split a CCW triangle along 0, 1, 2, or 3 boundary split chains."""
+    split_count = int(bool(s_ab)) + int(bool(s_bc)) + int(bool(s_ca))
+    if split_count == 0:
+        return [(a, b, c)]
+
+    if split_count == 1:
+        if s_ab:
+            u, v, opp, splits = a, b, c, s_ab
+        elif s_bc:
+            u, v, opp, splits = b, c, a, s_bc
+        else:
+            u, v, opp, splits = c, a, b, s_ca
+        chain = [u, *splits, v]
+        return [(chain[i], chain[i + 1], opp) for i in range(len(chain) - 1)]
+
+    if split_count == 2:
+        if not s_ca:
+            ca, cb, cc, first_s, second_s = a, b, c, s_ab, s_bc
+        elif not s_ab:
+            ca, cb, cc, first_s, second_s = b, c, a, s_bc, s_ca
+        else:
+            ca, cb, cc, first_s, second_s = c, a, b, s_ca, s_ab
+        out: list[tuple[int, int, int]] = []
+        ab_prefix = [ca, *first_s]
+        for i in range(len(ab_prefix) - 1):
+            out.append((ab_prefix[i], ab_prefix[i + 1], cc))
+        pivot = first_s[-1]
+        bc_chain = [cb, *second_s, cc]
+        for i in range(len(bc_chain) - 1):
+            out.append((bc_chain[i], bc_chain[i + 1], pivot))
+        return out
+
+    m_ab = len(s_ab) // 2
+    m_bc = len(s_bc) // 2
+    m_ca = len(s_ca) // 2
+    p_ab = s_ab[m_ab]
+    p_bc = s_bc[m_bc]
+    p_ca = s_ca[m_ca]
+    return [
+        (p_ab, p_bc, p_ca),
+        *_subdivide_triangle_by_edge_splits(
+            a, p_ab, p_ca, s_ab[:m_ab], [], s_ca[m_ca + 1 :]
+        ),
+        *_subdivide_triangle_by_edge_splits(
+            b, p_bc, p_ab, s_bc[:m_bc], [], s_ab[m_ab + 1 :]
+        ),
+        *_subdivide_triangle_by_edge_splits(
+            c, p_ca, p_bc, s_ca[:m_ca], [], s_bc[m_bc + 1 :]
+        ),
+    ]
+
+
+def stitch_t_junctions(
+    mesh: CanonicalMesh,
+    *,
+    tol_ratio: float = 0.015,
+) -> tuple[CanonicalMesh, RepairChangeEntry]:
+    """Split open-boundary triangle edges that pass over nearby boundary vertices."""
+    verts64 = mesh.vertices.astype(np.float64)
+    faces = mesh.faces.astype(np.int32)
+    if verts64.shape[0] < 3 or faces.shape[0] == 0:
+        return mesh, RepairChangeEntry(
+            operation="stitch_t_junctions",
+            applied=False,
+            summary="No T-junction seams detected.",
+            details={"stitched_vertices": 0, "split_edges": 0},
+        )
+
+    bmin = np.min(verts64, axis=0)
+    bmax = np.max(verts64, axis=0)
+    bbox_diag = float(max(np.linalg.norm(bmax - bmin), 1e-3))
+
+    total_splits = 0
+    total_edges_split = 0
+
+    for _ in range(2):
+        edge_counts: dict[tuple[int, int], tuple[int, int, int]] = {}
+        for fi in range(faces.shape[0]):
+            a, b, c = int(faces[fi, 0]), int(faces[fi, 1]), int(faces[fi, 2])
+            for u, v in ((a, b), (b, c), (c, a)):
+                if u == v:
+                    continue
+                ek = (u, v) if u < v else (v, u)
+                rec = edge_counts.get(ek)
+                if rec is None:
+                    edge_counts[ek] = (1, u, v)
+                else:
+                    edge_counts[ek] = (rec[0] + 1, rec[1], rec[2])
+
+        boundary_edges = [(u, v) for cnt, u, v in edge_counts.values() if cnt == 1]
+        if not boundary_edges:
+            break
+
+        boundary_verts = sorted({vi for edge in boundary_edges for vi in edge})
+        if len(boundary_verts) < 3:
+            break
+
+        cell_size = max(bbox_diag * 0.03, 1e-3)
+        grid: dict[tuple[int, int, int], list[int]] = defaultdict(list)
+        for vi in boundary_verts:
+            p = verts64[vi]
+            key = (
+                int(np.floor(p[0] / cell_size)),
+                int(np.floor(p[1] / cell_size)),
+                int(np.floor(p[2] / cell_size)),
+            )
+            grid[key].append(vi)
+
+        splits_by_edge: dict[tuple[int, int], list[int]] = {}
+        for eu, ev in boundary_edges:
+            va = verts64[eu]
+            vb = verts64[ev]
+            edge_vec = vb - va
+            len_sq = float(np.dot(edge_vec, edge_vec))
+            edge_len = float(np.sqrt(len_sq))
+            if edge_len <= 1e-6:
+                continue
+
+            tol = min(max(edge_len * tol_ratio, 1.5e-4), max(bbox_diag * 0.0025, 4e-4))
+            tol_sq = tol * tol
+            ex_min = np.minimum(va, vb) - tol
+            ex_max = np.maximum(va, vb) + tol
+
+            c0 = np.floor(ex_min / cell_size).astype(np.int64)
+            c1 = np.floor(ex_max / cell_size).astype(np.int64)
+            if int(np.max(c1 - c0)) <= 8:
+                candidates: list[int] = []
+                for gx in range(int(c0[0]), int(c1[0]) + 1):
+                    for gy in range(int(c0[1]), int(c1[1]) + 1):
+                        for gz in range(int(c0[2]), int(c1[2]) + 1):
+                            candidates.extend(grid.get((gx, gy, gz), ()))
+            else:
+                candidates = boundary_verts
+
+            raw_hits: list[tuple[float, float, int]] = []
+            for vp_idx in candidates:
+                if vp_idx in (eu, ev):
+                    continue
+                vp = verts64[vp_idx]
+                if bool(np.any(vp < ex_min) or np.any(vp > ex_max)):
+                    continue
+                rel = vp - va
+                rel_b = vp - vb
+                if float(np.dot(rel, rel)) <= 1e-8 or float(np.dot(rel_b, rel_b)) <= 1e-8:
+                    continue
+                t = float(np.dot(rel, edge_vec)) / len_sq
+                if t <= 0.01 or t >= 0.99:
+                    continue
+                perp = rel - t * edge_vec
+                perp_sq = float(np.dot(perp, perp))
+                if perp_sq <= tol_sq:
+                    raw_hits.append((t, perp_sq, vp_idx))
+
+            if not raw_hits:
+                continue
+            raw_hits.sort(key=lambda item: (item[0], item[1]))
+            dedup_verts: list[int] = []
+            prev_t = -1.0
+            for t, _psq, vp_idx in raw_hits:
+                if prev_t >= 0.0 and abs(t - prev_t) < 1e-4:
+                    continue
+                dedup_verts.append(vp_idx)
+                prev_t = t
+            if dedup_verts:
+                splits_by_edge[(eu, ev)] = dedup_verts
+
+        if not splits_by_edge:
+            break
+
+        next_faces: list[tuple[int, int, int]] = []
+        pass_splits = 0
+        for fi in range(faces.shape[0]):
+            a, b, c = int(faces[fi, 0]), int(faces[fi, 1]), int(faces[fi, 2])
+            s_ab = splits_by_edge.get((a, b), [])
+            s_bc = splits_by_edge.get((b, c), [])
+            s_ca = splits_by_edge.get((c, a), [])
+            if not s_ab and not s_bc and not s_ca:
+                next_faces.append((a, b, c))
+                continue
+
+            orig_cross = np.cross(verts64[b] - verts64[a], verts64[c] - verts64[a])
+            orig_norm_len = float(np.linalg.norm(orig_cross))
+            if orig_norm_len <= 1e-12:
+                next_faces.append((a, b, c))
+                continue
+            orig_norm = orig_cross / orig_norm_len
+
+            sub_tris = _subdivide_triangle_by_edge_splits(a, b, c, s_ab, s_bc, s_ca)
+            all_valid = True
+            for sa, sb, sc in sub_tris:
+                sub_cross = np.cross(verts64[sb] - verts64[sa], verts64[sc] - verts64[sa])
+                sub_len = float(np.linalg.norm(sub_cross))
+                if 0.5 * sub_len <= 1e-12:
+                    all_valid = False
+                    break
+                sub_norm = sub_cross / sub_len
+                if float(np.dot(sub_norm, orig_norm)) <= 0.05:
+                    all_valid = False
+                    break
+
+            if all_valid:
+                next_faces.extend(sub_tris)
+                edges_here = int(bool(s_ab)) + int(bool(s_bc)) + int(bool(s_ca))
+                splits_here = len(s_ab) + len(s_bc) + len(s_ca)
+                total_edges_split += edges_here
+                total_splits += splits_here
+                pass_splits += splits_here
+            else:
+                next_faces.append((a, b, c))
+
+        faces = np.asarray(next_faces, dtype=np.int32)
+        if pass_splits == 0:
+            break
+
+    if total_splits == 0:
+        return mesh, RepairChangeEntry(
+            operation="stitch_t_junctions",
+            applied=False,
+            summary="No T-junction seams detected.",
+            details={"stitched_vertices": 0, "split_edges": 0},
+        )
+
+    rebuilt = _rebuild_canonical_mesh(mesh, verts64, faces)
+    return rebuilt, RepairChangeEntry(
+        operation="stitch_t_junctions",
+        applied=True,
+        summary=(
+            f"Stitched {total_splits} T-junction vertex/vertices across "
+            f"{total_edges_split} edge(s)."
+        ),
+        details={
+            "stitched_vertices": total_splits,
+            "split_edges": total_edges_split,
+        },
     )
 
 
@@ -783,6 +1030,8 @@ def repair_mesh(
             current, entry = merge_duplicates(current, tol=duplicate_tol)
         elif op == "drop_degenerate":
             current, entry = drop_degenerate(current, area_tol=area_tol)
+        elif op == "stitch_t_junctions":
+            current, entry = stitch_t_junctions(current)
         elif op == "split_non_manifold":
             current, entry = split_non_manifold(current)
         elif op == "drop_loose_parts":

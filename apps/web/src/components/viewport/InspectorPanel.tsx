@@ -49,6 +49,7 @@ interface InspectorPanelProps {
   onAutoFix: () => void;
   repairBusy: boolean;
   canRestoreOriginal: boolean;
+  originalScore?: number | null;
   onRestoreOriginal: () => void;
   repairBanner: string | null;
 }
@@ -79,6 +80,7 @@ export function InspectorPanel({
   onAutoFix,
   repairBusy,
   canRestoreOriginal,
+  originalScore = null,
   onRestoreOriginal,
   repairBanner,
 }: InspectorPanelProps) {
@@ -354,17 +356,34 @@ export function InspectorPanel({
           <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#9e9e9e]">
             Rig Readiness ({stats.rigReadiness.score}/100)
           </h3>
-          <span
-            className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${
-              stats.rigReadiness.grade === "ready"
-                ? "bg-[#1e3528] text-emerald-300"
-                : stats.rigReadiness.grade === "needs_repair"
-                  ? "bg-amber-950 text-amber-300"
-                  : "bg-red-950 text-red-300"
-            }`}
-          >
-            {stats.rigReadiness.grade.replace("_", " ")}
-          </span>
+          <div className="flex items-center gap-1.5">
+            {originalScore !== null &&
+            !compareOriginal &&
+            stats.rigReadiness.score !== originalScore ? (
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                  stats.rigReadiness.score > originalScore
+                    ? "bg-[#1e3528] text-emerald-300"
+                    : "bg-amber-950/70 text-amber-300"
+                }`}
+              >
+                {originalScore} → {stats.rigReadiness.score} (
+                {stats.rigReadiness.score > originalScore ? "+" : ""}
+                {stats.rigReadiness.score - originalScore})
+              </span>
+            ) : null}
+            <span
+              className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                stats.rigReadiness.grade === "ready"
+                  ? "bg-[#1e3528] text-emerald-300"
+                  : stats.rigReadiness.grade === "needs_repair"
+                    ? "bg-amber-950 text-amber-300"
+                    : "bg-red-950 text-red-300"
+              }`}
+            >
+              {stats.rigReadiness.grade.replace("_", " ")}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-2">

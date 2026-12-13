@@ -82,6 +82,7 @@ from meshcore.repair import (
     merge_duplicates,
     repair_mesh,
     split_non_manifold,
+    stitch_t_junctions,
 )
 
 __version__ = "0.1.0"
@@ -164,5 +165,6 @@ __all__ = [
     "save_feature",
     "serialize_feature_bytes",
     "split_non_manifold",
+    "stitch_t_junctions",
     "validate_mesh_analysis",
 ]
