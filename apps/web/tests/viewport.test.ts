@@ -726,4 +726,160 @@ describe("mesh inspector and procedural shading textures", () => {
     expect(after.vertexCount).toBe(6);
     expect(after.triangleCount).toBe(2);
   });
+
+  it("preserves small 4-triangle disconnected surface patches while dropping 1-tri stray shards", () => {
+    const sphere = new THREE.SphereGeometry(0.5, 12, 10);
+    const sp = sphere.getAttribute("position");
+    const si = sphere.getIndex()!;
+    const positions: number[] = [];
+    const indices: number[] = [];
+    for (let i = 0; i < sp.count; i += 1) {
+      positions.push(sp.getX(i), sp.getY(i), sp.getZ(i));
+    }
+    const sphereTris = Math.floor(si.count / 3);
+    for (let t = 0; t < sphereTris; t += 1) {
+      indices.push(si.getX(t * 3), si.getX(t * 3 + 1), si.getX(t * 3 + 2));
+    }
+    sphere.dispose();
+
+    // Add a 4-triangle disconnected inset patch (must NEVER be deleted).
+    const patchBase = positions.length / 3;
+    positions.push(
+      1.0, 0.0, 0.0,
+      1.3, 0.0, 0.0,
+      1.3, 0.3, 0.0,
+      1.0, 0.3, 0.0,
+      1.15, 0.15, 0.05,
+    );
+    indices.push(
+      patchBase, patchBase + 1, patchBase + 4,
+      patchBase + 1, patchBase + 2, patchBase + 4,
+      patchBase + 2, patchBase + 3, patchBase + 4,
+      patchBase + 3, patchBase, patchBase + 4,
+    );
+
+    // Add a 1-triangle floating stray shard (should be dropped).
+    const shardBase = positions.length / 3;
+    positions.push(3.0, 3.0, 3.0, 3.1, 3.0, 3.0, 3.0, 3.1, 3.0);
+    indices.push(shardBase, shardBase + 1, shardBase + 2);
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(positions), 3));
+    geom.setIndex(indices);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot } = applyClientSideRepair(mesh, ["drop_loose_parts"]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.triangleCount).toBe(sphereTris + 4);
+  });
+
+  it("keeps internal shared edges welded when detaching a connected T-junction sheet", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,       // 0
+          1, 0, 0,       // 1
+          0.5, 0, 0.5,   // 2
+          0.5, 0, -0.5,  // 3
+          0.5, 2.0, 0,   // 4
+          1.5, 2.0, 0,   // 5
+        ]),
+        3,
+      ),
+    );
+    geom.setIndex([1, 0, 2, 0, 1, 3, 0, 1, 4, 1, 5, 4]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot } = applyClientSideRepair(mesh, ["split_non_manifold"]);
+    const rMesh = repairedRoot as THREE.Mesh;
+    const pos = rMesh.geometry.getAttribute("position");
+    const idx = rMesh.geometry.getIndex()!;
+    const triCount = Math.floor(idx.count / 3);
+    expect(triCount).toBe(4);
+
+    // Find the two triangles belonging to the perpendicular sheet (vertices reaching y = 2.0).
+    const sheetTris: Array<[number, number, number]> = [];
+    for (let t = 0; t < triCount; t += 1) {
+      const a = idx.getX(t * 3);
+      const b = idx.getX(t * 3 + 1);
+      const c = idx.getX(t * 3 + 2);
+      if (pos.getY(a) > 1.5 || pos.getY(b) > 1.5 || pos.getY(c) > 1.5) {
+        sheetTris.push([a, b, c]);
+      }
+    }
+    expect(sheetTris).toHaveLength(2);
+    const set0 = new Set(sheetTris[0]);
+    const sharedVerts = (sheetTris[1] ?? []).filter((vi) => set0.has(vi));
+    // Their internal edge (1-4) must remain shared by exact vertex index (no internal crack).
+    expect(sharedVerts).toHaveLength(2);
+  });
+
+  it("preserves both opposite-winding sides while dropping exact same-winding duplicate faces", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,
+          1, 0, 0,
+          0, 1, 0,
+        ]),
+        3,
+      ),
+    );
+    // Triangle 0 (+Z), Triangle 1 exact cyclic duplicate (+Z), Triangle 2 opposite winding (-Z).
+    geom.setIndex([0, 1, 2, 1, 2, 0, 0, 2, 1]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot } = applyClientSideRepair(mesh, ["split_non_manifold"]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.triangleCount).toBe(2);
+  });
+
+  it("skips fill_small_holes when non-loop interior geometry occupies a boundary loop", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          // Open box [-1, 1] x [0, 1] x [-1, 1] missing top face (loop centered at (0, 1, 0))
+          -1, 0, -1,  // 0
+           1, 0, -1,  // 1
+           1, 1, -1,  // 2
+          -1, 1, -1,  // 3
+          -1, 0,  1,  // 4
+           1, 0,  1,  // 5
+           1, 1,  1,  // 6
+          -1, 1,  1,  // 7
+          // Watertight tetrahedron sitting inside the top loop near (0, 1, 0)
+           0.0,  1.0,  0.0,  // 8
+           0.15, 1.0,  0.0,  // 9
+           0.0,  1.0,  0.15, // 10
+           0.0,  1.15, 0.0,  // 11
+        ]),
+        3,
+      ),
+    );
+    geom.setIndex([
+      // 5 sides of box (10 tris)
+      0, 1, 5, 0, 5, 4,
+      4, 5, 6, 4, 6, 7,
+      1, 0, 3, 1, 3, 2,
+      0, 4, 7, 0, 7, 3,
+      5, 1, 2, 5, 2, 6,
+      // Closed tetrahedron (4 tris, 0 open boundary edges)
+      8, 10, 9,
+      8, 9, 11,
+      9, 10, 11,
+      10, 8, 11,
+    ]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot, changes } = applyClientSideRepair(mesh, ["fill_small_holes"]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(changes).toHaveLength(0);
+    expect(after.triangleCount).toBe(14);
+  });
 });

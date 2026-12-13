@@ -552,9 +552,7 @@ function computeSmoothWeldedNormals(
 
 function isStrayLooseShell(compFaces: number, maxCompFaces: number): boolean {
   if (maxCompFaces <= 1) return false;
-  const ratioCutoff = Math.max(2, Math.ceil(maxCompFaces * 0.02));
-  const maxScrapFaces = Math.min(ratioCutoff, 100);
-  return compFaces < maxScrapFaces;
+  return compFaces <= 2 && compFaces * 5 <= maxCompFaces;
 }
 
 export function parseObjFaceCounts(objText: string): NativeFaceCounts {
@@ -1631,7 +1629,7 @@ function repairBufferGeometry(
   }
 
   if (ops.has("split_non_manifold") && tris.length > 0) {
-    // Pass A: Remove exact coincident duplicate faces on the same 3 spatial positions.
+    // Pass A: Remove exact coincident duplicate faces with identical cyclic winding.
     const posToCanon = new Map<string, number>();
     const oldToCanon = verts.map((v) => {
       const k = posKey(v[0], v[1], v[2], 1e5);
@@ -1643,6 +1641,16 @@ function repairBufferGeometry(
       return cid;
     });
 
+    const cyclicTriKey = (a: number, b: number, c: number): string => {
+      const k0 = `${a}:${b}:${c}`;
+      const k1 = `${b}:${c}:${a}`;
+      const k2 = `${c}:${a}:${b}`;
+      let best = k0;
+      if (k1 < best) best = k1;
+      if (k2 < best) best = k2;
+      return best;
+    };
+
     const seenTriKeys = new Set<string>();
     const nonDupTris: Array<[number, number, number]> = [];
     let droppedDuplicateFaces = 0;
@@ -1650,8 +1658,7 @@ function repairBufferGeometry(
       const ca = oldToCanon[tri[0]] ?? 0;
       const cb = oldToCanon[tri[1]] ?? 0;
       const cc = oldToCanon[tri[2]] ?? 0;
-      const sorted = [ca, cb, cc].sort((x, y) => x - y);
-      const triKey = `${sorted[0]}:${sorted[1]}:${sorted[2]}`;
+      const triKey = cyclicTriKey(ca, cb, cc);
       if (seenTriKeys.has(triKey)) {
         droppedDuplicateFaces += 1;
         continue;
@@ -1667,6 +1674,8 @@ function repairBufferGeometry(
 
     // Pass B: Resolve topological non-manifold edges without ripping connected surfaces.
     const edgeFaces = new Map<string, number[]>();
+    const canonVertTriCount = new Map<number, number>();
+    const vToTris = new Map<number, Set<number>>();
     const triAreas: number[] = new Array(tris.length);
     const triNorms: Array<[number, number, number]> = new Array(tris.length);
     const edgeKey = (u: number, v: number): string => (u < v ? `${u}:${v}` : `${v}:${u}`);
@@ -1678,6 +1687,27 @@ function repairBufferGeometry(
       const vc = verts[c] as [number, number, number];
       triAreas[fi] = triangleArea(va, vb, vc);
       triNorms[fi] = computeFaceNormal(va, vb, vc);
+
+      const uniqCanon = new Set<number>([
+        oldToCanon[a] ?? -1,
+        oldToCanon[b] ?? -1,
+        oldToCanon[c] ?? -1,
+      ]);
+      for (const cid of uniqCanon) {
+        if (cid >= 0) {
+          canonVertTriCount.set(cid, (canonVertTriCount.get(cid) ?? 0) + 1);
+        }
+      }
+
+      for (const vi of [a, b, c]) {
+        let tset = vToTris.get(vi);
+        if (!tset) {
+          tset = new Set<number>();
+          vToTris.set(vi, tset);
+        }
+        tset.add(fi);
+      }
+
       for (const [u, v] of [
         [a, b],
         [b, c],
@@ -1707,6 +1737,7 @@ function repairBufferGeometry(
         const cp = colors[vi] ?? [1, 1, 1];
         colors.push([cp[0], cp[1], cp[2]]);
       }
+      vToTris.set(nextIdx, new Set<number>());
       return nextIdx;
     };
 
@@ -1719,6 +1750,57 @@ function repairBufferGeometry(
 
     const finDropped = new Set<number>();
     let detachedFaces = 0;
+
+    // Collect connected face fan around anchorVert without crossing edge (anchorVert, skipVert)
+    // or merging into bestA / bestB.
+    const collectLocalFan = (
+      startTri: number,
+      anchorVert: number,
+      skipVert: number,
+      bestA: number,
+      bestB: number,
+    ): Set<number> => {
+      const fan = new Set<number>([startTri]);
+      const queue: number[] = [startTri];
+      const incident = vToTris.get(anchorVert);
+      if (!incident) return fan;
+
+      while (queue.length > 0) {
+        const curr = queue.pop() as number;
+        const [ta, tb, tc] = tris[curr] as [number, number, number];
+        const others = [ta, tb, tc].filter((x) => x !== anchorVert && x !== skipVert);
+        for (const ov of others) {
+          for (const nxt of incident) {
+            if (nxt === bestA || nxt === bestB || finDropped.has(nxt) || fan.has(nxt)) {
+              continue;
+            }
+            const [na, nb, nc] = tris[nxt] as [number, number, number];
+            if (na === ov || nb === ov || nc === ov) {
+              fan.add(nxt);
+              queue.push(nxt);
+            }
+          }
+        }
+      }
+      return fan;
+    };
+
+    const detachVertexFan = (
+      fan: Set<number>,
+      oldVert: number,
+    ): void => {
+      const newVert = dupVertex(oldVert);
+      const oldSet = vToTris.get(oldVert);
+      const newSet = vToTris.get(newVert);
+      for (const fi of fan) {
+        const tri = tris[fi] as [number, number, number];
+        for (let col = 0; col < 3; col += 1) {
+          if (tri[col] === oldVert) tri[col] = newVert;
+        }
+        oldSet?.delete(fi);
+        newSet?.add(fi);
+      }
+    };
 
     for (const [ek, rawList] of edgeFaces.entries()) {
       if (rawList.length <= 2) continue;
@@ -1768,6 +1850,9 @@ function repairBufferGeometry(
 
       for (const fx of active) {
         if (fx === bestA || fx === bestB || finDropped.has(fx)) continue;
+        // Re-check because an earlier fan detach may have already freed fx from (eu, ev).
+        if (triDirOnEdge(fx, eu, ev) === 0) continue;
+
         const [ta, tb, tc] = tris[fx] as [number, number, number];
         const otherEdges = [
           [ta, tb],
@@ -1775,25 +1860,29 @@ function repairBufferGeometry(
           [tc, ta],
         ].filter(([x, y]) => edgeKey(x as number, y as number) !== ek);
 
+        const thirdVert = [ta, tb, tc].find((v) => v !== eu && v !== ev);
+        const thirdCanonCount =
+          thirdVert !== undefined ? (canonVertTriCount.get(oldToCanon[thirdVert] ?? -1) ?? 0) : 0;
+
         const isIsolatedFin =
           otherEdges.length === 2 &&
           otherEdges.every(
             ([x, y]) => (edgeFaces.get(edgeKey(x as number, y as number))?.length ?? 0) === 1,
           ) &&
+          thirdCanonCount === 1 &&
           (triAreas[fx] ?? 0) <= avgBestArea;
 
         if (isIsolatedFin && tris.length - finDropped.size > 1) {
           finDropped.add(fx);
-        } else {
-          // Detach excess connected sheet face onto fresh seam vertices without deleting geometry.
-          const newU = dupVertex(eu);
-          const newV = dupVertex(ev);
-          const updated: [number, number, number] = [ta, tb, tc];
-          for (let col = 0; col < 3; col += 1) {
-            if (updated[col] === eu) updated[col] = newU;
-            else if (updated[col] === ev) updated[col] = newV;
+          for (const vi of [ta, tb, tc]) {
+            vToTris.get(vi)?.delete(fx);
           }
-          tris[fx] = updated;
+        } else {
+          // Detach excess sheet fan around eu and ev so connected sheet neighbors stay welded.
+          const fanU = collectLocalFan(fx, eu, ev, bestA, bestB);
+          const fanV = collectLocalFan(fx, ev, eu, bestA, bestB);
+          detachVertexFan(fanU, eu);
+          detachVertexFan(fanV, ev);
           detachedFaces += 1;
         }
       }
@@ -1923,6 +2012,75 @@ function repairBufferGeometry(
       }
     }
 
+    let cMinX = Infinity, cMinY = Infinity, cMinZ = Infinity;
+    let cMaxX = -Infinity, cMaxY = -Infinity, cMaxZ = -Infinity;
+    for (const cv of canonVerts) {
+      if (cv[0] < cMinX) cMinX = cv[0];
+      if (cv[1] < cMinY) cMinY = cv[1];
+      if (cv[2] < cMinZ) cMinZ = cv[2];
+      if (cv[0] > cMaxX) cMaxX = cv[0];
+      if (cv[1] > cMaxY) cMaxY = cv[1];
+      if (cv[2] > cMaxZ) cMaxZ = cv[2];
+    }
+    const canonDiag = Math.max(Math.hypot(cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ), 1e-3);
+    const gridCellSize = Math.max(canonDiag * 0.04, 1e-3);
+    const canonGrid = new Map<string, number[]>();
+    for (let ci = 0; ci < canonVerts.length; ci += 1) {
+      const cv = canonVerts[ci] as [number, number, number];
+      const gx = Math.floor(cv[0] / gridCellSize);
+      const gy = Math.floor(cv[1] / gridCellSize);
+      const gz = Math.floor(cv[2] / gridCellSize);
+      const gk = `${gx},${gy},${gz}`;
+      const list = canonGrid.get(gk);
+      if (list) list.push(ci);
+      else canonGrid.set(gk, [ci]);
+    }
+
+    const hasInteriorOccupancy = (
+      loopSet: Set<number>,
+      center: [number, number, number],
+      maxRadSq: number,
+    ): boolean => {
+      const thresholdSq = 0.5625 * maxRadSq;
+      if (thresholdSq <= 1e-12) return false;
+      const rad = Math.sqrt(thresholdSq);
+      const span = Math.ceil(rad / gridCellSize);
+      if (span <= 6) {
+        const cx0 = Math.floor((center[0] - rad) / gridCellSize);
+        const cx1 = Math.floor((center[0] + rad) / gridCellSize);
+        const cy0 = Math.floor((center[1] - rad) / gridCellSize);
+        const cy1 = Math.floor((center[1] + rad) / gridCellSize);
+        const cz0 = Math.floor((center[2] - rad) / gridCellSize);
+        const cz1 = Math.floor((center[2] + rad) / gridCellSize);
+        for (let gx = cx0; gx <= cx1; gx += 1) {
+          for (let gy = cy0; gy <= cy1; gy += 1) {
+            for (let gz = cz0; gz <= cz1; gz += 1) {
+              const bucket = canonGrid.get(`${gx},${gy},${gz}`);
+              if (!bucket) continue;
+              for (const ci of bucket) {
+                if (loopSet.has(ci)) continue;
+                const pv = canonVerts[ci] as [number, number, number];
+                const dx = pv[0] - center[0];
+                const dy = pv[1] - center[1];
+                const dz = pv[2] - center[2];
+                if (dx * dx + dy * dy + dz * dz < thresholdSq) return true;
+              }
+            }
+          }
+        }
+        return false;
+      }
+      for (let ci = 0; ci < canonVerts.length; ci += 1) {
+        if (loopSet.has(ci)) continue;
+        const pv = canonVerts[ci] as [number, number, number];
+        const dx = pv[0] - center[0];
+        const dy = pv[1] - center[1];
+        const dz = pv[2] - center[2];
+        if (dx * dx + dy * dy + dz * dz < thresholdSq) return true;
+      }
+      return false;
+    };
+
     const used = new Array<boolean>(boundaryEdges.length).fill(false);
     let filled = 0;
     for (let si = 0; si < boundaryEdges.length; si += 1) {
@@ -1971,6 +2129,19 @@ function repairBufferGeometry(
           const cz =
             loop.reduce((acc, ci) => acc + (canonVerts[ci]?.[2] ?? 0), 0) / loop.length;
           const center: [number, number, number] = [cx, cy, cz];
+
+          let maxLoopRadSq = 0;
+          for (const ci of loop) {
+            const pv = canonVerts[ci] as [number, number, number];
+            const dx = pv[0] - cx;
+            const dy = pv[1] - cy;
+            const dz = pv[2] - cz;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > maxLoopRadSq) maxLoopRadSq = d2;
+          }
+          if (hasInteriorOccupancy(new Set(loop), center, maxLoopRadSq)) {
+            continue;
+          }
 
           let allFanValid = true;
           for (let li = 0; li < origLoop.length; li += 1) {
