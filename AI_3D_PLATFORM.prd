@@ -247,9 +247,9 @@ Fallback: low model confidence => classical path (landmark-fitted template + Ble
 - [x] P3-05 Validators v1 (see below) + 12-pose deformation tests + pose-strip render
 - [x] P3-06 Export GLB (skin+skeleton), FBX (via Blender), rig JSON
 ### M3 Joint prediction
-- [ ] P3-07 Template-conditioned H-Core joints: try (a) per-vertex offset voting + clustering, (b) transformer joint-token decoding
-- [ ] P3-08 Metrics: CD-J2J, CD-J2B, CD-B2B (normalized by bbox diag) vs landmark-template baseline
-- [ ] P3-09 Per-joint confidence, calibrated
+- [x] P3-07 Template-conditioned H-Core joints: try (a) per-vertex offset voting + clustering, (b) transformer joint-token decoding
+- [x] P3-08 Metrics: CD-J2J, CD-J2B, CD-B2B (normalized by bbox diag) vs landmark-template baseline
+- [x] P3-09 Per-joint confidence, calibrated
 ### M4 Hierarchy + roll
 - [ ] P3-10 Template-driven hierarchy; rule-based roll + learned residual; angular error metric
 - [ ] P3-11 Import tests in Blender, Unity, Unreal: no flipped axes

@@ -10,6 +10,18 @@ from gpu_worker.models.heads import (
     PoseOrientationModel,
     build_backbone,
 )
+from gpu_worker.models.joint_calibration import (
+    BinaryCalibrationReport,
+    PerJointConfidenceCalibrator,
+    compute_binary_calibration,
+)
+from gpu_worker.models.joint_predictors import (
+    NUM_HCORE_JOINTS,
+    JointPredictionOutput,
+    OffsetVotingJointNet,
+    TransformerJointDecoderNet,
+    predictions_to_hcore_rig,
+)
 from gpu_worker.models.ood import OODDetector, compute_auroc, compute_fpr_at_95_tpr
 from gpu_worker.models.point_transformer import PointTransformerBackbone, PointTransformerBlock
 from gpu_worker.models.pointnet2 import FeaturePropagation, PointNetPPBackbone, SetAbstraction
@@ -23,30 +35,38 @@ from gpu_worker.models.sparse_conv import SparseVoxelConvBackbone, voxel_grid_to
 
 __all__ = [
     "ALL_ARCHITECTURES",
+    "NUM_HCORE_JOINTS",
     "ArchitectureName",
+    "BinaryCalibrationReport",
     "DGCNNBackbone",
     "ECEReport",
     "EdgeConvBlock",
     "FeaturePropagation",
+    "JointPredictionOutput",
     "LandmarkDetectorV0",
     "MeshClassifierModel",
     "ModelRegistry",
     "ModelRegistryEntry",
     "OODDetector",
+    "OffsetVotingJointNet",
+    "PerJointConfidenceCalibrator",
     "PointNetPPBackbone",
     "PointTransformerBackbone",
     "PointTransformerBlock",
     "PoseOrientationModel",
     "SetAbstraction",
     "SparseVoxelConvBackbone",
+    "TransformerJointDecoderNet",
     "build_backbone",
     "compute_auroc",
+    "compute_binary_calibration",
     "compute_config_hash",
     "compute_ece",
     "compute_file_sha256",
     "compute_fpr_at_95_tpr",
     "fit_temperature",
     "load_verified_safetensors",
+    "predictions_to_hcore_rig",
     "save_verified_safetensors",
     "voxel_grid_to_sparse_tensor",
 ]
