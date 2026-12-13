@@ -401,7 +401,7 @@ function pushWorldTriangle(
   out.push(tmpA.x, tmpA.y, tmpA.z, tmpB.x, tmpB.y, tmpB.z, tmpC.x, tmpC.y, tmpC.z);
 }
 
-function posKey(x: number, y: number, z: number, scale = 1e4): string {
+function posKey(x: number, y: number, z: number, scale = 1e5): string {
   return `${Math.round(x * scale)},${Math.round(y * scale)},${Math.round(z * scale)}`;
 }
 
@@ -420,6 +420,134 @@ function triangleArea(
   const cy = abz * acx - abx * acz;
   const cz = abx * acy - aby * acx;
   return 0.5 * Math.hypot(cx, cy, cz);
+}
+
+function computeFaceNormal(
+  va: [number, number, number],
+  vb: [number, number, number],
+  vc: [number, number, number],
+): [number, number, number] {
+  const abx = vb[0] - va[0];
+  const aby = vb[1] - va[1];
+  const abz = vb[2] - va[2];
+  const acx = vc[0] - va[0];
+  const acy = vc[1] - va[1];
+  const acz = vc[2] - va[2];
+  const cx = aby * acz - abz * acy;
+  const cy = abz * acx - abx * acz;
+  const cz = abx * acy - aby * acx;
+  const len = Math.hypot(cx, cy, cz);
+  if (len <= 1e-12) return [0, 1, 0];
+  return [cx / len, cy / len, cz / len];
+}
+
+function computeSmoothWeldedNormals(
+  verts: Array<[number, number, number]>,
+  tris: Array<[number, number, number]>,
+  creaseCos = 0.5,
+): Array<[number, number, number]> {
+  const triNormals: Array<[number, number, number]> = new Array(tris.length);
+  const selfSums: Array<[number, number, number]> = verts.map(() => [0, 0, 0]);
+  const bucketContribs = new Map<
+    string,
+    Array<{ nx: number; ny: number; nz: number }>
+  >();
+  const vertKeys: string[] = verts.map((v) => posKey(v[0], v[1], v[2], 1e5));
+
+  for (let ti = 0; ti < tris.length; ti += 1) {
+    const [a, b, c] = tris[ti] as [number, number, number];
+    const va = verts[a];
+    const vb = verts[b];
+    const vc = verts[c];
+    if (!va || !vb || !vc) {
+      triNormals[ti] = [0, 1, 0];
+      continue;
+    }
+
+    const e01x = vb[0] - va[0];
+    const e01y = vb[1] - va[1];
+    const e01z = vb[2] - va[2];
+    const e12x = vc[0] - vb[0];
+    const e12y = vc[1] - vb[1];
+    const e12z = vc[2] - vb[2];
+    const e20x = va[0] - vc[0];
+    const e20y = va[1] - vc[1];
+    const e20z = va[2] - vc[2];
+
+    const cx = e01y * -e20z - e01z * -e20y;
+    const cy = e01z * -e20x - e01x * -e20z;
+    const cz = e01x * -e20y - e01y * -e20x;
+    const cnorm = Math.hypot(cx, cy, cz);
+    if (cnorm <= 1e-12) {
+      triNormals[ti] = [0, 1, 0];
+      continue;
+    }
+    const fnx = cx / cnorm;
+    const fny = cy / cnorm;
+    const fnz = cz / cnorm;
+    triNormals[ti] = [fnx, fny, fnz];
+
+    const dot0 = e01x * -e20x + e01y * -e20y + e01z * -e20z;
+    const dot1 = -e01x * e12x + -e01y * e12y + -e01z * e12z;
+    const dot2 = e20x * -e12x + e20y * -e12y + e20z * -e12z;
+    const ang0 = Math.max(Math.atan2(cnorm, dot0), 1e-6);
+    const ang1 = Math.max(Math.atan2(cnorm, dot1), 1e-6);
+    const ang2 = Math.max(Math.atan2(cnorm, dot2), 1e-6);
+
+    const corners: Array<[number, number]> = [
+      [a, ang0],
+      [b, ang1],
+      [c, ang2],
+    ];
+    for (const [vi, ang] of corners) {
+      const s = selfSums[vi];
+      if (s) {
+        s[0] += fnx * ang;
+        s[1] += fny * ang;
+        s[2] += fnz * ang;
+      }
+      const vk = vertKeys[vi] ?? "";
+      let list = bucketContribs.get(vk);
+      if (!list) {
+        list = [];
+        bucketContribs.set(vk, list);
+      }
+      list.push({ nx: fnx * ang, ny: fny * ang, nz: fnz * ang });
+    }
+  }
+
+  const result: Array<[number, number, number]> = new Array(verts.length);
+  for (let vi = 0; vi < verts.length; vi += 1) {
+    const s = selfSums[vi] ?? [0, 1, 0];
+    const sLen = Math.hypot(s[0], s[1], s[2]);
+    if (sLen <= 1e-12) {
+      result[vi] = [0, 1, 0];
+      continue;
+    }
+    const refX = s[0] / sLen;
+    const refY = s[1] / sLen;
+    const refZ = s[2] / sLen;
+
+    let accX = s[0];
+    let accY = s[1];
+    let accZ = s[2];
+    const contribs = bucketContribs.get(vertKeys[vi] ?? "") ?? [];
+    for (const contrib of contribs) {
+      const cLen = Math.hypot(contrib.nx, contrib.ny, contrib.nz);
+      if (cLen <= 1e-12) continue;
+      const cosAng =
+        (contrib.nx * refX + contrib.ny * refY + contrib.nz * refZ) / cLen;
+      if (cosAng >= creaseCos) {
+        accX += contrib.nx;
+        accY += contrib.ny;
+        accZ += contrib.nz;
+      }
+    }
+    const len = Math.hypot(accX, accY, accZ);
+    result[vi] = len > 1e-12 ? [accX / len, accY / len, accZ / len] : [refX, refY, refZ];
+  }
+
+  return result;
 }
 
 function isStrayLooseShell(compFaces: number, maxCompFaces: number): boolean {
@@ -716,7 +844,9 @@ export function inspectThreeObject(
         }
       }
 
+      const isIndexed = Boolean(index);
       const edgeCounts = new Map<string, { count: number; ua: number; ub: number }>();
+      const topoEdgeCounts = new Map<string, { count: number; ua: number; ub: number }>();
       const canonTriAdj = new Map<number, number[]>();
       const isDegen = new Uint8Array(triLen);
 
@@ -760,6 +890,16 @@ export function inspectThreeObject(
           } else {
             edgeCounts.set(ek, { count: 1, ua: rawU, ub: rawV });
           }
+
+          if (isIndexed && rawU !== rawV) {
+            const tek = rawU < rawV ? `${rawU}:${rawV}` : `${rawV}:${rawU}`;
+            const trec = topoEdgeCounts.get(tek);
+            if (trec) {
+              trec.count += 1;
+            } else {
+              topoEdgeCounts.set(tek, { count: 1, ua: rawU, ub: rawV });
+            }
+          }
         }
 
         for (const c of [ca, cb, cc]) {
@@ -778,11 +918,21 @@ export function inspectThreeObject(
         if (rec.count === 1) {
           boundaryEdges += 1;
           pushWorldEdge(boundaryEdgesBuf, pos, rec.ua, rec.ub, meshObj.matrixWorld, tmpA, tmpB);
-        } else if (rec.count > 2) {
+        } else if (!isIndexed && rec.count > 2) {
           nonManifoldEdges += 1;
           pushWorldEdge(nmEdges, pos, rec.ua, rec.ub, meshObj.matrixWorld, tmpA, tmpB);
           pushWorldPoint(nmPoints, pos, rec.ua, meshObj.matrixWorld, tmpA);
           pushWorldPoint(nmPoints, pos, rec.ub, meshObj.matrixWorld, tmpA);
+        }
+      }
+      if (isIndexed) {
+        for (const rec of topoEdgeCounts.values()) {
+          if (rec.count > 2) {
+            nonManifoldEdges += 1;
+            pushWorldEdge(nmEdges, pos, rec.ua, rec.ub, meshObj.matrixWorld, tmpA, tmpB);
+            pushWorldPoint(nmPoints, pos, rec.ua, meshObj.matrixWorld, tmpA);
+            pushWorldPoint(nmPoints, pos, rec.ub, meshObj.matrixWorld, tmpA);
+          }
         }
       }
 
@@ -1336,13 +1486,22 @@ function repairBufferGeometry(
   const posAttr = geom.getAttribute("position");
   if (!posAttr) return geom;
 
-  const hadNormals = Boolean(geom.getAttribute("normal"));
+  const normalAttr = geom.getAttribute("normal");
+  const hadNormals = Boolean(normalAttr);
   const uvAttr = geom.getAttribute("uv");
   const colorAttr = geom.getAttribute("color");
 
   let verts: Array<[number, number, number]> = [];
   for (let i = 0; i < posAttr.count; i += 1) {
     verts.push([posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)]);
+  }
+
+  let normals: Array<[number, number, number]> | null = null;
+  if (normalAttr) {
+    normals = [];
+    for (let i = 0; i < posAttr.count; i += 1) {
+      normals.push([normalAttr.getX(i), normalAttr.getY(i), normalAttr.getZ(i)]);
+    }
   }
 
   let uvs: Array<[number, number]> | null = null;
@@ -1373,37 +1532,82 @@ function repairBufferGeometry(
     tris.push([a, b, c]);
   }
 
+  const dirtyNormalVerts = new Set<number>();
+
   if (ops.has("merge_duplicates")) {
-    const keyMap = new Map<string, number>();
+    const keyBuckets = new Map<string, number[]>();
     const remap = new Int32Array(verts.length);
     const weldedVerts: Array<[number, number, number]> = [];
+    const weldedNormalsSum: Array<[number, number, number]> | null = normals ? [] : null;
     const weldedUvs: Array<[number, number]> | null = uvs ? [] : null;
     const weldedColors: Array<[number, number, number]> | null = colors ? [] : null;
 
     for (let i = 0; i < verts.length; i += 1) {
       const v = verts[i] as [number, number, number];
-      let key = posKey(v[0], v[1], v[2], 1e4);
+      let key = posKey(v[0], v[1], v[2], 1e5);
       if (uvs) {
         const uv = uvs[i] ?? [0, 0];
         key = `${key}|${Math.round(uv[0] * 1e4)},${Math.round(uv[1] * 1e4)}`;
       }
-      let mapped = keyMap.get(key);
+      const ni = normals ? normals[i] ?? [0, 1, 0] : null;
+      const bucket = keyBuckets.get(key);
+      let mapped: number | undefined;
+
+      if (bucket) {
+        if (ni && weldedNormalsSum) {
+          for (const cand of bucket) {
+            const cn = weldedNormalsSum[cand] ?? [0, 1, 0];
+            const cLen = Math.hypot(cn[0], cn[1], cn[2]);
+            const nLen = Math.hypot(ni[0], ni[1], ni[2]);
+            if (cLen <= 1e-9 || nLen <= 1e-9) {
+              mapped = cand;
+              break;
+            }
+            const dot =
+              (cn[0] * ni[0] + cn[1] * ni[1] + cn[2] * ni[2]) / (cLen * nLen);
+            // Keep opposite-facing double-sided thin layers separate.
+            if (dot >= -0.5) {
+              mapped = cand;
+              break;
+            }
+          }
+        } else {
+          mapped = bucket[0];
+        }
+      }
+
       if (mapped === undefined) {
         mapped = weldedVerts.length;
-        keyMap.set(key, mapped);
+        if (bucket) bucket.push(mapped);
+        else keyBuckets.set(key, [mapped]);
         weldedVerts.push(v);
+        if (weldedNormalsSum && ni) {
+          weldedNormalsSum.push([ni[0], ni[1], ni[2]]);
+        }
         if (weldedUvs && uvs) {
           weldedUvs.push(uvs[i] ?? [0, 0]);
         }
         if (weldedColors && colors) {
           weldedColors.push(colors[i] ?? [1, 1, 1]);
         }
+      } else if (weldedNormalsSum && ni) {
+        const acc = weldedNormalsSum[mapped] as [number, number, number];
+        acc[0] += ni[0];
+        acc[1] += ni[1];
+        acc[2] += ni[2];
       }
       remap[i] = mapped;
     }
+
     const mergedCount = verts.length - weldedVerts.length;
     if (mergedCount > 0) {
       verts = weldedVerts;
+      if (weldedNormalsSum) {
+        normals = weldedNormalsSum.map(([nx, ny, nz]) => {
+          const len = Math.hypot(nx, ny, nz);
+          return len > 1e-9 ? [nx / len, ny / len, nz / len] : [0, 1, 0];
+        });
+      }
       uvs = weldedUvs;
       colors = weldedColors;
       tris = tris.map(([a, b, c]) => [remap[a] ?? 0, remap[b] ?? 0, remap[c] ?? 0]);
@@ -1418,16 +1622,7 @@ function repairBufferGeometry(
       const va = verts[a] as [number, number, number];
       const vb = verts[b] as [number, number, number];
       const vc = verts[c] as [number, number, number];
-      const abx = vb[0] - va[0];
-      const aby = vb[1] - va[1];
-      const abz = vb[2] - va[2];
-      const acx = vc[0] - va[0];
-      const acy = vc[1] - va[1];
-      const acz = vc[2] - va[2];
-      const cx = aby * acz - abz * acy;
-      const cy = abz * acx - abx * acz;
-      const cz = abx * acy - aby * acx;
-      return 0.5 * Math.hypot(cx, cy, cz) > 1e-10;
+      return triangleArea(va, vb, vc) > 1e-10;
     });
     const dropped = before - tris.length;
     if (dropped > 0) {
@@ -1436,9 +1631,10 @@ function repairBufferGeometry(
   }
 
   if (ops.has("split_non_manifold") && tris.length > 0) {
+    // Pass A: Remove exact coincident duplicate faces on the same 3 spatial positions.
     const posToCanon = new Map<string, number>();
     const oldToCanon = verts.map((v) => {
-      const k = posKey(v[0], v[1], v[2], 1e4);
+      const k = posKey(v[0], v[1], v[2], 1e5);
       let cid = posToCanon.get(k);
       if (cid === undefined) {
         cid = posToCanon.size;
@@ -1447,66 +1643,177 @@ function repairBufferGeometry(
       return cid;
     });
 
-    const triInfos = tris.map(([a, b, c], idx) => {
-      const ca = oldToCanon[a] ?? 0;
-      const cb = oldToCanon[b] ?? 0;
-      const cc = oldToCanon[c] ?? 0;
+    const seenTriKeys = new Set<string>();
+    const nonDupTris: Array<[number, number, number]> = [];
+    let droppedDuplicateFaces = 0;
+    for (const tri of tris) {
+      const ca = oldToCanon[tri[0]] ?? 0;
+      const cb = oldToCanon[tri[1]] ?? 0;
+      const cc = oldToCanon[tri[2]] ?? 0;
+      const sorted = [ca, cb, cc].sort((x, y) => x - y);
+      const triKey = `${sorted[0]}:${sorted[1]}:${sorted[2]}`;
+      if (seenTriKeys.has(triKey)) {
+        droppedDuplicateFaces += 1;
+        continue;
+      }
+      seenTriKeys.add(triKey);
+      nonDupTris.push(tri);
+    }
+    if (nonDupTris.length > 0 && droppedDuplicateFaces > 0) {
+      tris = nonDupTris;
+    } else {
+      droppedDuplicateFaces = 0;
+    }
+
+    // Pass B: Resolve topological non-manifold edges without ripping connected surfaces.
+    const edgeFaces = new Map<string, number[]>();
+    const triAreas: number[] = new Array(tris.length);
+    const triNorms: Array<[number, number, number]> = new Array(tris.length);
+    const edgeKey = (u: number, v: number): string => (u < v ? `${u}:${v}` : `${v}:${u}`);
+
+    for (let fi = 0; fi < tris.length; fi += 1) {
+      const [a, b, c] = tris[fi] as [number, number, number];
       const va = verts[a] as [number, number, number];
       const vb = verts[b] as [number, number, number];
       const vc = verts[c] as [number, number, number];
-      const abx = vb[0] - va[0];
-      const aby = vb[1] - va[1];
-      const abz = vb[2] - va[2];
-      const acx = vc[0] - va[0];
-      const acy = vc[1] - va[1];
-      const acz = vc[2] - va[2];
-      const area =
-        0.5 *
-        Math.hypot(
-          aby * acz - abz * acy,
-          abz * acx - abx * acz,
-          abx * acy - aby * acx,
-        );
-      const sorted = [ca, cb, cc].sort((x, y) => x - y);
-      const triKey = `${sorted[0]}:${sorted[1]}:${sorted[2]}`;
-      const e0 = ca < cb ? `${ca}:${cb}` : `${cb}:${ca}`;
-      const e1 = cb < cc ? `${cb}:${cc}` : `${cc}:${cb}`;
-      const e2 = cc < ca ? `${cc}:${ca}` : `${ca}:${cc}`;
-      return { idx, area, triKey, edges: [e0, e1, e2] as [string, string, string] };
-    });
-
-    // Process largest-area faces first so structural surfaces win over tiny fins.
-    triInfos.sort((x, y) => y.area - x.area);
-
-    const seenTriKeys = new Set<string>();
-    const edgeCounts = new Map<string, number>();
-    const keepMask = new Array<boolean>(tris.length).fill(false);
-    let keptCount = 0;
-
-    for (const info of triInfos) {
-      if (seenTriKeys.has(info.triKey)) {
-        continue;
+      triAreas[fi] = triangleArea(va, vb, vc);
+      triNorms[fi] = computeFaceNormal(va, vb, vc);
+      for (const [u, v] of [
+        [a, b],
+        [b, c],
+        [c, a],
+      ] as Array<[number, number]>) {
+        if (u === v) continue;
+        const ek = edgeKey(u, v);
+        const list = edgeFaces.get(ek);
+        if (list) list.push(fi);
+        else edgeFaces.set(ek, [fi]);
       }
-      const [e0, e1, e2] = info.edges;
-      if (
-        (edgeCounts.get(e0) ?? 0) >= 2 ||
-        (edgeCounts.get(e1) ?? 0) >= 2 ||
-        (edgeCounts.get(e2) ?? 0) >= 2
-      ) {
-        continue;
-      }
-      seenTriKeys.add(info.triKey);
-      edgeCounts.set(e0, (edgeCounts.get(e0) ?? 0) + 1);
-      edgeCounts.set(e1, (edgeCounts.get(e1) ?? 0) + 1);
-      edgeCounts.set(e2, (edgeCounts.get(e2) ?? 0) + 1);
-      keepMask[info.idx] = true;
-      keptCount += 1;
     }
 
-    const droppedNm = tris.length - keptCount;
-    if (keptCount > 0 && droppedNm > 0) {
-      tris = tris.filter((_tri, idx) => keepMask[idx]);
-      changes.push(`Removed ${droppedNm} duplicate/non-manifold triangle(s).`);
+    const dupVertex = (vi: number): number => {
+      const nextIdx = verts.length;
+      const vp = verts[vi] ?? [0, 0, 0];
+      verts.push([vp[0], vp[1], vp[2]]);
+      if (normals) {
+        const np = normals[vi] ?? [0, 1, 0];
+        normals.push([np[0], np[1], np[2]]);
+      }
+      if (uvs) {
+        const up = uvs[vi] ?? [0, 0];
+        uvs.push([up[0], up[1]]);
+      }
+      if (colors) {
+        const cp = colors[vi] ?? [1, 1, 1];
+        colors.push([cp[0], cp[1], cp[2]]);
+      }
+      return nextIdx;
+    };
+
+    const triDirOnEdge = (fi: number, u: number, v: number): 1 | -1 | 0 => {
+      const [a, b, c] = tris[fi] as [number, number, number];
+      if ((a === u && b === v) || (b === u && c === v) || (c === u && a === v)) return 1;
+      if ((a === v && b === u) || (b === v && c === u) || (c === v && a === u)) return -1;
+      return 0;
+    };
+
+    const finDropped = new Set<number>();
+    let detachedFaces = 0;
+
+    for (const [ek, rawList] of edgeFaces.entries()) {
+      if (rawList.length <= 2) continue;
+      const parts = ek.split(":");
+      const eu = Number(parts[0]);
+      const ev = Number(parts[1]);
+
+      const active = rawList.filter(
+        (fi) => !finDropped.has(fi) && triDirOnEdge(fi, eu, ev) !== 0,
+      );
+      if (active.length <= 2) continue;
+
+      let maxPairArea = 1e-12;
+      for (let i = 0; i < active.length; i += 1) {
+        for (let j = i + 1; j < active.length; j += 1) {
+          const sumA = (triAreas[active[i] as number] ?? 0) + (triAreas[active[j] as number] ?? 0);
+          if (sumA > maxPairArea) maxPairArea = sumA;
+        }
+      }
+
+      let bestA = active[0] as number;
+      let bestB = active[1] as number;
+      let bestScore = -Infinity;
+
+      for (let i = 0; i < active.length; i += 1) {
+        const fa = active[i] as number;
+        const na = triNorms[fa] as [number, number, number];
+        const da = triDirOnEdge(fa, eu, ev);
+        for (let j = i + 1; j < active.length; j += 1) {
+          const fb = active[j] as number;
+          const nb = triNorms[fb] as [number, number, number];
+          const db = triDirOnEdge(fb, eu, ev);
+          const oppositeBonus = da * db === -1 ? 2.0 : 0.0;
+          const smoothDot = na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2];
+          const areaTie =
+            0.1 * (((triAreas[fa] ?? 0) + (triAreas[fb] ?? 0)) / maxPairArea);
+          const score = oppositeBonus + smoothDot + areaTie;
+          if (score > bestScore) {
+            bestScore = score;
+            bestA = fa;
+            bestB = fb;
+          }
+        }
+      }
+
+      const avgBestArea = 0.5 * ((triAreas[bestA] ?? 0) + (triAreas[bestB] ?? 0));
+
+      for (const fx of active) {
+        if (fx === bestA || fx === bestB || finDropped.has(fx)) continue;
+        const [ta, tb, tc] = tris[fx] as [number, number, number];
+        const otherEdges = [
+          [ta, tb],
+          [tb, tc],
+          [tc, ta],
+        ].filter(([x, y]) => edgeKey(x as number, y as number) !== ek);
+
+        const isIsolatedFin =
+          otherEdges.length === 2 &&
+          otherEdges.every(
+            ([x, y]) => (edgeFaces.get(edgeKey(x as number, y as number))?.length ?? 0) === 1,
+          ) &&
+          (triAreas[fx] ?? 0) <= avgBestArea;
+
+        if (isIsolatedFin && tris.length - finDropped.size > 1) {
+          finDropped.add(fx);
+        } else {
+          // Detach excess connected sheet face onto fresh seam vertices without deleting geometry.
+          const newU = dupVertex(eu);
+          const newV = dupVertex(ev);
+          const updated: [number, number, number] = [ta, tb, tc];
+          for (let col = 0; col < 3; col += 1) {
+            if (updated[col] === eu) updated[col] = newU;
+            else if (updated[col] === ev) updated[col] = newV;
+          }
+          tris[fx] = updated;
+          detachedFaces += 1;
+        }
+      }
+    }
+
+    if (finDropped.size > 0 && tris.length - finDropped.size > 0) {
+      tris = tris.filter((_tri, idx) => !finDropped.has(idx));
+    }
+
+    const totalRemoved = droppedDuplicateFaces + finDropped.size;
+    if (totalRemoved > 0 && detachedFaces > 0) {
+      changes.push(
+        `Removed ${totalRemoved} duplicate/fin triangle(s) and detached ${detachedFaces} non-manifold seam face(s).`,
+      );
+    } else if (totalRemoved > 0) {
+      changes.push(`Removed ${totalRemoved} duplicate/fin triangle(s).`);
+    } else if (detachedFaces > 0) {
+      changes.push(
+        `Detached ${detachedFaces} non-manifold seam face(s) without removing surface geometry.`,
+      );
     }
   }
 
@@ -1516,7 +1823,7 @@ function repairBufferGeometry(
       const tri = tris[ti] as [number, number, number];
       for (const vi of tri) {
         const v = verts[vi] as [number, number, number];
-        const k = posKey(v[0], v[1], v[2], 1e4);
+        const k = posKey(v[0], v[1], v[2], 1e5);
         const list = vToTris.get(k);
         if (list) list.push(ti);
         else vToTris.set(k, [ti]);
@@ -1536,7 +1843,7 @@ function repairBufferGeometry(
         const tri = tris[curr] as [number, number, number];
         for (const vi of tri) {
           const v = verts[vi] as [number, number, number];
-          const nbrs = vToTris.get(posKey(v[0], v[1], v[2], 1e4)) ?? [];
+          const nbrs = vToTris.get(posKey(v[0], v[1], v[2], 1e5)) ?? [];
           for (const nxt of nbrs) {
             if (comp[nxt] === -1) {
               comp[nxt] = cid;
@@ -1574,7 +1881,7 @@ function repairBufferGeometry(
     const canonVerts: Array<[number, number, number]> = [];
     const canonToOrigVert: number[] = [];
     const oldToCanon = verts.map((v, origIdx) => {
-      const k = posKey(v[0], v[1], v[2], 1e4);
+      const k = posKey(v[0], v[1], v[2], 1e5);
       let cid = posToCanon.get(k);
       if (cid === undefined) {
         cid = canonVerts.length;
@@ -1654,6 +1961,9 @@ function repairBufferGeometry(
           }
         } else {
           const origLoop = loop.map((ci) => canonToOrigVert[ci] ?? 0);
+          if (new Set(origLoop).size !== origLoop.length) {
+            continue;
+          }
           const cx =
             loop.reduce((acc, ci) => acc + (canonVerts[ci]?.[0] ?? 0), 0) / loop.length;
           const cy =
@@ -1678,6 +1988,24 @@ function repairBufferGeometry(
             const base = verts.length;
             verts.push(center);
 
+            if (normals) {
+              let anx = 0;
+              let any = 0;
+              let anz = 0;
+              for (const vi of origLoop) {
+                const n = normals[vi] ?? [0, 1, 0];
+                anx += n[0];
+                any += n[1];
+                anz += n[2];
+              }
+              const nLen = Math.hypot(anx, any, anz);
+              if (nLen > 1e-6) {
+                normals.push([anx / nLen, any / nLen, anz / nLen]);
+              } else {
+                normals.push([0, 1, 0]);
+                dirtyNormalVerts.add(base);
+              }
+            }
             if (uvs) {
               const avgU =
                 origLoop.reduce((acc, vi) => acc + (uvs?.[vi]?.[0] ?? 0), 0) / origLoop.length;
@@ -1728,13 +2056,20 @@ function repairBufferGeometry(
   if (ops.has("fix_winding") && tris.length > 0) {
     const posToCanon = new Map<string, number>();
     const oldToCanon = verts.map((v) => {
-      const k = posKey(v[0], v[1], v[2], 1e4);
+      const k = posKey(v[0], v[1], v[2], 1e5);
       let cid = posToCanon.get(k);
       if (cid === undefined) {
         cid = posToCanon.size;
         posToCanon.set(k, cid);
       }
       return cid;
+    });
+
+    const triAreas: number[] = tris.map(([a, b, c]) => {
+      const va = verts[a];
+      const vb = verts[b];
+      const vc = verts[c];
+      return va && vb && vc ? triangleArea(va, vb, vc) : 0;
     });
 
     const edgeToTris = new Map<string, number[]>();
@@ -1760,10 +2095,13 @@ function repairBufferGeometry(
       }
     }
 
+    const triOrder = Array.from({ length: tris.length }, (_unused, idx) => idx).sort(
+      (a, b) => (triAreas[b] ?? 0) - (triAreas[a] ?? 0),
+    );
     const visited = new Uint8Array(tris.length);
     const flippedFlags = new Uint8Array(tris.length);
 
-    for (let start = 0; start < tris.length; start += 1) {
+    for (const start of triOrder) {
       if (visited[start]) continue;
       visited[start] = 1;
       const queue: number[] = [start];
@@ -1816,52 +2154,114 @@ function repairBufferGeometry(
             flippedFlags[ti] = flippedFlags[ti] ? 0 : 1;
           }
         }
+      } else if (!isClosed && componentTris.length > 1) {
+        // Open shell safeguard: keep majority surface orientation, flip only minority inverted faces.
+        let flippedArea = 0;
+        let keptArea = 0;
+        for (const ti of componentTris) {
+          const area = triAreas[ti] ?? 0;
+          if (flippedFlags[ti]) flippedArea += area;
+          else keptArea += area;
+        }
+        if (flippedArea > keptArea + 1e-12) {
+          for (const ti of componentTris) {
+            const tri = tris[ti] as [number, number, number];
+            tris[ti] = [tri[0], tri[2], tri[1]];
+            flippedFlags[ti] = flippedFlags[ti] ? 0 : 1;
+          }
+        }
       }
     }
 
     let flippedCount = 0;
     for (let i = 0; i < flippedFlags.length; i += 1) {
-      if (flippedFlags[i]) flippedCount += 1;
+      if (flippedFlags[i]) {
+        flippedCount += 1;
+        const tri = tris[i] as [number, number, number];
+        dirtyNormalVerts.add(tri[0]);
+        dirtyNormalVerts.add(tri[1]);
+        dirtyNormalVerts.add(tri[2]);
+      }
     }
     if (flippedCount > 0) {
       changes.push(`Reoriented ${flippedCount} triangle(s) for consistent outward winding.`);
     }
   }
 
-  // Compact unreferenced vertices cleanly.
+  // Fast-path when zero topology/winding modifications occurred and source already has normals.
+  if (changes.length === 0 && hadNormals) {
+    const cleanClone = geom.clone();
+    geom.dispose();
+    return cleanClone;
+  }
+
+  // Compact unreferenced vertices cleanly while preserving artist attributes.
   const usedMap = new Map<number, number>();
   const finalVerts: Array<[number, number, number]> = [];
+  const finalNormals: Array<[number, number, number]> | null = normals ? [] : null;
   const finalUvs: Array<[number, number]> | null = uvs ? [] : null;
   const finalColors: Array<[number, number, number]> | null = colors ? [] : null;
+  const finalTriTuples: Array<[number, number, number]> = [];
   const finalTris: number[] = [];
+  const compactedDirty = new Set<number>();
 
   for (const [a, b, c] of tris) {
-    for (const oldIdx of [a, b, c]) {
+    const mappedTri: [number, number, number] = [0, 0, 0];
+    const cornerSrc: [number, number, number] = [a, b, c];
+    for (let ci = 0; ci < 3; ci += 1) {
+      const oldIdx = cornerSrc[ci] as number;
       let mapped = usedMap.get(oldIdx);
       if (mapped === undefined) {
         mapped = finalVerts.length;
         usedMap.set(oldIdx, mapped);
         finalVerts.push(verts[oldIdx] ?? [0, 0, 0]);
+        if (finalNormals && normals) {
+          finalNormals.push(normals[oldIdx] ?? [0, 1, 0]);
+        }
         if (finalUvs && uvs) {
           finalUvs.push(uvs[oldIdx] ?? [0, 0]);
         }
         if (finalColors && colors) {
           finalColors.push(colors[oldIdx] ?? [1, 1, 1]);
         }
+        if (dirtyNormalVerts.has(oldIdx)) {
+          compactedDirty.add(mapped);
+        }
       }
+      mappedTri[ci] = mapped;
       finalTris.push(mapped);
     }
+    finalTriTuples.push(mappedTri);
+  }
+
+  let outputNormals: Array<[number, number, number]>;
+  if (!finalNormals) {
+    outputNormals = computeSmoothWeldedNormals(finalVerts, finalTriTuples, 0.5);
+  } else if (compactedDirty.size > 0) {
+    const smoothNormals = computeSmoothWeldedNormals(finalVerts, finalTriTuples, 0.5);
+    outputNormals = finalNormals.map((n, vi) =>
+      compactedDirty.has(vi) ? smoothNormals[vi] ?? n : n,
+    );
+  } else {
+    outputNormals = finalNormals;
   }
 
   const outGeom = new THREE.BufferGeometry();
   const flatPos = new Float32Array(finalVerts.length * 3);
+  const flatNormal = new Float32Array(finalVerts.length * 3);
   for (let i = 0; i < finalVerts.length; i += 1) {
     const p = finalVerts[i] as [number, number, number];
     flatPos[i * 3] = p[0];
     flatPos[i * 3 + 1] = p[1];
     flatPos[i * 3 + 2] = p[2];
+
+    const n = outputNormals[i] as [number, number, number];
+    flatNormal[i * 3] = n[0];
+    flatNormal[i * 3 + 1] = n[1];
+    flatNormal[i * 3 + 2] = n[2];
   }
   outGeom.setAttribute("position", new THREE.BufferAttribute(flatPos, 3));
+  outGeom.setAttribute("normal", new THREE.BufferAttribute(flatNormal, 3));
   outGeom.setIndex(finalTris);
 
   if (finalUvs) {
@@ -1885,9 +2285,6 @@ function repairBufferGeometry(
     outGeom.setAttribute("color", new THREE.BufferAttribute(flatColor, 3));
   }
 
-  if (ops.has("fix_winding") || hadNormals || !geom.getAttribute("normal")) {
-    outGeom.computeVertexNormals();
-  }
   geom.dispose();
   return outGeom;
 }

@@ -547,4 +547,183 @@ describe("mesh inspector and procedural shading textures", () => {
     expect(hIntel.poseEstimate).toBe("T-Pose");
     expect(hIntel.assetHint).toBe("Humanoid Candidate");
   });
+
+  it("detaches connected T-junction non-manifold sheets without ripping surface triangles", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,       // 0
+          1, 0, 0,       // 1
+          0.5, 0, 0.5,   // 2
+          0.5, 0, -0.5,  // 3
+          0.5, 2.0, 0,   // 4 (larger connected perpendicular sheet sharing 0-1)
+          1.5, 2.0, 0,   // 5
+        ]),
+        3,
+      ),
+    );
+    geom.setIndex([1, 0, 2, 0, 1, 3, 0, 1, 4, 1, 5, 4]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const before = inspectThreeObject(mesh, { format: "glb", fileSizeBytes: null });
+    expect(before.issues.map((i) => i.code)).toContain("NON_MANIFOLD_EDGES");
+
+    const { repairedRoot } = applyClientSideRepair(mesh, ["split_non_manifold"]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.triangleCount).toBe(4);
+    expect(after.issues.map((i) => i.code)).not.toContain("NON_MANIFOLD_EDGES");
+  });
+
+  it("preserves majority surface orientation on open shells when face 0 is inverted", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,   // 0
+          0, 1, 0,   // 1
+          1.5, 0, 0, // 2
+          1.5, 1, 0, // 3
+          2.5, 0, 0, // 4
+          2.5, 1, 0, // 5
+        ]),
+        3,
+      ),
+    );
+    // Triangle 0 ([0, 1, 2]) is inverted (-Z), while triangles 1, 2, 3 face +Z.
+    geom.setIndex([0, 1, 2, 1, 2, 3, 2, 4, 3, 3, 4, 5]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot, changes } = applyClientSideRepair(mesh, ["fix_winding"]);
+    expect(changes.some((msg) => msg.includes("Reoriented 1 triangle"))).toBe(true);
+
+    const repairedMesh = repairedRoot as THREE.Mesh;
+    const pos = repairedMesh.geometry.getAttribute("position");
+    const idx = repairedMesh.geometry.getIndex()!;
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    const c = new THREE.Vector3();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    for (let t = 0; t < 4; t += 1) {
+      a.fromBufferAttribute(pos, idx.getX(t * 3));
+      b.fromBufferAttribute(pos, idx.getX(t * 3 + 1));
+      c.fromBufferAttribute(pos, idx.getX(t * 3 + 2));
+      e1.subVectors(b, a);
+      e2.subVectors(c, a);
+      n.crossVectors(e1, e2).normalize();
+      expect(n.z).toBeGreaterThan(0.99);
+    }
+  });
+
+  it("preserves artist smooth normals across UV seams during full Auto-fix", () => {
+    const ny = 0.3;
+    const nz = Math.sqrt(1 - ny * ny);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,
+          0.5, 0, 0,
+          0, 1, 0,
+          // Separate UV island seam vertices at identical seam coordinates
+          0.5, 0, 0,
+          1, 0, 0,
+          0, 1, 0,
+        ]),
+        3,
+      ),
+    );
+    geom.setAttribute(
+      "normal",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, ny, nz,
+          0, ny, nz,
+          0, ny, nz,
+          0, ny, nz,
+          0, ny, nz,
+          0, ny, nz,
+        ]),
+        3,
+      ),
+    );
+    geom.setAttribute(
+      "uv",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0,
+          0.5, 0,
+          0, 1,
+          // Discontinuous UV seam
+          0.8, 0,
+          1.0, 0,
+          0.8, 1,
+        ]),
+        2,
+      ),
+    );
+    geom.setIndex([0, 1, 2, 3, 4, 5]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot } = applyClientSideRepair(mesh, [
+      "merge_duplicates",
+      "drop_degenerate",
+      "split_non_manifold",
+      "drop_loose_parts",
+      "fix_winding",
+    ]);
+    const normAttr = (repairedRoot as THREE.Mesh).geometry.getAttribute("normal");
+    expect(normAttr.count).toBe(6);
+    for (let i = 0; i < normAttr.count; i += 1) {
+      expect(normAttr.getY(i)).toBeCloseTo(ny, 4);
+      expect(normAttr.getZ(i)).toBeCloseTo(nz, 4);
+    }
+  });
+
+  it("keeps opposite-facing double-sided thin layers separate during merge_duplicates", () => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,
+          1, 0, 0,
+          0, 1, 0,
+          0, 0, 0,
+          0, 1, 0,
+          1, 0, 0,
+        ]),
+        3,
+      ),
+    );
+    geom.setAttribute(
+      "normal",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 1,
+          0, 0, 1,
+          0, 0, 1,
+          0, 0, -1,
+          0, 0, -1,
+          0, 0, -1,
+        ]),
+        3,
+      ),
+    );
+    geom.setIndex([0, 1, 2, 3, 4, 5]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const { repairedRoot } = applyClientSideRepair(mesh, [
+      "merge_duplicates",
+      "drop_degenerate",
+    ]);
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.vertexCount).toBe(6);
+    expect(after.triangleCount).toBe(2);
+  });
 });

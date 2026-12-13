@@ -665,6 +665,7 @@ def fix_winding(mesh: CanonicalMesh) -> tuple[CanonicalMesh, RepairChangeEntry]:
         # Seed BFS at largest-area face in this component.
         seed = int(comp_face_ids[int(np.argmax(face_areas[comp_face_ids]))])
         visited = {seed}
+        comp_flipped: set[int] = set()
         queue: deque[int] = deque([seed])
 
         while queue:
@@ -686,7 +687,7 @@ def fix_winding(mesh: CanonicalMesh) -> tuple[CanonicalMesh, RepairChangeEntry]:
                 # Consistent neighbor crosses (du, dv) in reverse (dv, du); flip if same direction.
                 if (du, dv) in nxt_dirs:
                     faces[nxt] = faces[nxt, ::-1]
-                    flipped_faces += 1
+                    comp_flipped.add(nxt)
                 visited.add(nxt)
                 queue.append(nxt)
 
@@ -708,7 +709,18 @@ def fix_winding(mesh: CanonicalMesh) -> tuple[CanonicalMesh, RepairChangeEntry]:
             comp_vol = float(np.sum(np.einsum("ij,ij->i", cv0, ccross)) / 6.0)
             if comp_vol < -1e-12:
                 faces[comp_face_ids] = faces[comp_face_ids, ::-1]
+                comp_flipped = {int(fid) for fid in comp_face_ids if int(fid) not in comp_flipped}
                 inverted_shells_flipped += 1
+        elif comp_flipped:
+            # Open shell safeguard: preserve majority surface orientation instead of
+            # inverting the whole shell if the largest seed triangle was flipped.
+            total_area = float(np.sum(face_areas[comp_face_ids]))
+            flipped_area = float(np.sum(face_areas[list(comp_flipped)]))
+            if flipped_area > (total_area - flipped_area) + 1e-12:
+                faces[comp_face_ids] = faces[comp_face_ids, ::-1]
+                comp_flipped = {int(fid) for fid in comp_face_ids if int(fid) not in comp_flipped}
+
+        flipped_faces += len(comp_flipped)
 
     # Always recompute clean normals to see if normals or winding actually changed.
     rebuilt = _rebuild_canonical_mesh(

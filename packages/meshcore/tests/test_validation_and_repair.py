@@ -256,3 +256,32 @@ def test_fill_small_holes_skips_collinear_slit_loop() -> None:
     assert entry.applied is False
     assert repaired.faces.shape[0] == 7
     assert analyze_mesh(repaired).topology.degenerate_face_count == 0
+
+
+def test_fix_winding_preserves_majority_orientation_on_open_shell() -> None:
+    verts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [3.5, 0.0, 0.0],
+            [3.5, 1.0, 0.0],
+        ]
+    )
+    # Triangle 0 is the single largest face (area=1.0) and is inverted (-Z),
+    # while triangles 1..3 combined (area=1.5 > 1.0) face +Z.
+    faces = np.array(
+        [
+            [0, 1, 2],
+            [1, 2, 3],
+            [2, 4, 3],
+            [3, 4, 5],
+        ]
+    )
+    mesh = _canonical_from_arrays(verts, faces)
+
+    fixed, entry = fix_winding(mesh)
+    assert entry.applied is True
+    assert entry.details["flipped_faces"] == 1
+    assert np.all(fixed.face_normals[:, 2] > 0.99)
