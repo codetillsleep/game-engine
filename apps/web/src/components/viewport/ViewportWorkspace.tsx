@@ -21,11 +21,15 @@ import {
 import { getAssetDownloadUrl, triggerAssetRepair } from "@/lib/api";
 import {
   applyClientSideRepair,
+  buildExportFilename,
   type CameraPreset,
   cloneThreeObject,
   createDefaultDemoHumanoidGroup,
   createDefectiveDemoMesh,
   createStressTestMesh,
+  type ExportFormat,
+  exportThreeObjectToGlb,
+  exportThreeObjectToObj,
   hasIssueGeometry,
   inspectThreeObject,
   type MeshStats,
@@ -146,6 +150,7 @@ export function ViewportWorkspace() {
   );
   const [repairBusy, setRepairBusy] = useState(false);
   const [repairBanner, setRepairBanner] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
 
   const lod = useMemo(
     () => selectLodStrategy(stats.triangleCount),
@@ -536,6 +541,35 @@ export function ViewportWorkspace() {
     [activeHotspotIndices],
   );
 
+  const handleExportMesh = useCallback(
+    async (format: ExportFormat) => {
+      setExportBusy(true);
+      setLoadError(null);
+      try {
+        const filename = buildExportFilename(assetTitle, format);
+        const blob =
+          format === "glb"
+            ? new Blob([await exportThreeObjectToGlb(rootObject)], {
+                type: "model/gltf-binary",
+              })
+            : new Blob([exportThreeObjectToObj(rootObject)], {
+                type: "text/plain;charset=utf-8",
+              });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.click();
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : "Failed to export mesh.");
+      } finally {
+        setExportBusy(false);
+      }
+    },
+    [assetTitle, rootObject],
+  );
+
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setDragActive(false);
@@ -614,6 +648,10 @@ export function ViewportWorkspace() {
         }}
         onFileSelected={(file) => {
           void handleFile(file);
+        }}
+        exportBusy={exportBusy}
+        onExportMesh={(format) => {
+          void handleExportMesh(format);
         }}
       />
 

@@ -24,6 +24,7 @@ import {
   ISSUE_COLORS,
   type MeshStats,
   type ProjectionMode,
+  rememberOriginalMaterial,
   type ShadingMode,
 } from "@/lib/viewport";
 
@@ -176,6 +177,7 @@ export function SceneContent({
       if (!originalMaterialsRef.current.has(obj)) {
         originalMaterialsRef.current.set(obj, obj.material);
       }
+      rememberOriginalMaterial(obj, originalMaterialsRef.current.get(obj) ?? obj.material);
       const original = originalMaterialsRef.current.get(obj);
       if (!original) {
         return;

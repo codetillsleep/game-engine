@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { type ChangeEvent, useState } from "react";
-import type { ProjectionMode, ShadingMode } from "@/lib/viewport";
+import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import type { ExportFormat, ProjectionMode, ShadingMode } from "@/lib/viewport";
 
 const SHADING_MODES: Array<{ id: ShadingMode; label: string; shortLabel: string }> = [
   { id: "wireframe", label: "Wireframe", shortLabel: "Wire" },
@@ -38,6 +38,8 @@ interface ViewportToolbarProps {
   onLoadDefectDemo: () => void;
   onRunStressTest: () => void;
   onFileSelected: (file: File) => void;
+  exportBusy: boolean;
+  onExportMesh: (format: ExportFormat) => void;
 }
 
 export function ViewportToolbar({
@@ -65,7 +67,25 @@ export function ViewportToolbar({
   onLoadDefectDemo,
   onRunStressTest,
   onFileSelected,
+  exportBusy,
+  onExportMesh,
 }: ViewportToolbarProps) {
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
+        setExportOpen(false);
+      }
+    }
+    window.addEventListener("mousedown", onPointerDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [exportOpen]);
+
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (file) {
@@ -75,9 +95,9 @@ export function ViewportToolbar({
   }
 
   return (
-    <header className="flex h-9 w-full shrink-0 items-center justify-between gap-2 border-b border-[#111111] bg-[#1d1d1d] px-2.5 text-[11px] text-[#dcdcdc]">
+    <header className="relative z-20 flex h-9 w-full shrink-0 items-center justify-between gap-2 border-b border-[#111111] bg-[#1d1d1d] px-2.5 text-[11px] text-[#dcdcdc]">
       {/* Left Blender editor header cluster */}
-      <div className="flex items-center gap-1.5 overflow-x-auto">
+      <div className="flex items-center gap-1.5">
         <div className="flex items-center gap-1 rounded bg-[#282828] px-1.5 py-0.5">
           <Link href="/projects" className="px-1.5 py-0.5 text-[#bdbdbd] hover:text-white">
             Projects
@@ -103,6 +123,52 @@ export function ViewportToolbar({
             className="sr-only"
           />
         </label>
+
+        <div ref={exportMenuRef} className="relative">
+          <button
+            type="button"
+            disabled={exportBusy}
+            aria-expanded={exportOpen}
+            aria-haspopup="menu"
+            onClick={() => setExportOpen((v) => !v)}
+            title="Export current mesh (.glb or .obj)"
+            className="rounded bg-[#4772b3] px-2.5 py-1 font-semibold text-white hover:bg-[#5680c2] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {exportBusy ? "Exporting..." : "Export ▾"}
+          </button>
+          {exportOpen ? (
+            <div
+              role="menu"
+              aria-label="Export current mesh format"
+              className="absolute top-full left-0 z-40 mt-1 w-44 rounded border border-[#3a3a3a] bg-[#222222] p-1 text-[11px] text-[#dcdcdc] shadow-2xl"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setExportOpen(false);
+                  onExportMesh("glb");
+                }}
+                className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left hover:bg-[#4772b3] hover:text-white"
+              >
+                <span>Export GLB</span>
+                <span className="font-mono text-[10px] opacity-75">.glb</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setExportOpen(false);
+                  onExportMesh("obj");
+                }}
+                className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left hover:bg-[#4772b3] hover:text-white"
+              >
+                <span>Export OBJ</span>
+                <span className="font-mono text-[10px] opacity-75">.obj</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
 
         <button
           type="button"

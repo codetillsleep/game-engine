@@ -1,5 +1,7 @@
 import * as THREE from "three";
+import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { OBJExporter } from "three/examples/jsm/exporters/OBJExporter.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 
 export type ShadingMode =
@@ -1277,18 +1279,52 @@ export function createDefectiveDemoMesh(): THREE.Mesh {
   return mesh;
 }
 
+const originalMaterialMap = new WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]>();
+
+export function rememberOriginalMaterial(
+  mesh: THREE.Mesh,
+  material: THREE.Material | THREE.Material[],
+): void {
+  if (!originalMaterialMap.has(mesh)) {
+    originalMaterialMap.set(mesh, material);
+  }
+}
+
+export function getOriginalMaterial(
+  mesh: THREE.Mesh,
+): THREE.Material | THREE.Material[] | undefined {
+  return originalMaterialMap.get(mesh);
+}
+
 export function cloneThreeObject(obj: THREE.Object3D): THREE.Object3D {
-  const cloned = obj.clone(true);
-  cloned.traverse((child) => {
+  const origMeshes: THREE.Mesh[] = [];
+  obj.traverse((child) => {
     if (child instanceof THREE.Mesh) {
-      child.geometry = child.geometry.clone();
-      if (Array.isArray(child.material)) {
-        child.material = child.material.map((m) => m.clone());
-      } else if (child.material) {
-        child.material = child.material.clone();
-      }
+      origMeshes.push(child);
     }
   });
+
+  const cloned = obj.clone(true);
+  const clonedMeshes: THREE.Mesh[] = [];
+  cloned.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      clonedMeshes.push(child);
+    }
+  });
+
+  for (let i = 0; i < clonedMeshes.length; i += 1) {
+    const child = clonedMeshes[i] as THREE.Mesh;
+    const orig = origMeshes[i];
+    child.geometry = child.geometry.clone();
+    const sourceMat = (orig ? originalMaterialMap.get(orig) : undefined) ?? child.material;
+    if (Array.isArray(sourceMat)) {
+      child.material = sourceMat.map((m) => m.clone());
+      originalMaterialMap.set(child, child.material);
+    } else if (sourceMat) {
+      child.material = sourceMat.clone();
+      originalMaterialMap.set(child, child.material);
+    }
+  }
   return cloned;
 }
 
@@ -1875,6 +1911,70 @@ export function applyClientSideRepair(
   }
 
   return { repairedRoot, changes };
+}
+
+export type ExportFormat = "glb" | "obj";
+
+export function buildExportFilename(title: string, format: ExportFormat): string {
+  const withoutExt = title.replace(/\.(glb|gltf|obj)\b/gi, "");
+  const slug = withoutExt
+    .trim()
+    .replace(/[^a-z0-9]+/gi, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase();
+  const base = slug.length > 0 ? slug : "mesh";
+  return `${base}.${format}`;
+}
+
+function disposeObjectMaterialsAndGeoms(obj: THREE.Object3D): void {
+  obj.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      child.geometry.dispose();
+      if (Array.isArray(child.material)) {
+        for (const m of child.material) m.dispose();
+      } else if (child.material) {
+        child.material.dispose();
+      }
+    }
+  });
+}
+
+function buildCleanExportClone(root: THREE.Object3D): THREE.Object3D {
+  return cloneThreeObject(root);
+}
+
+export async function exportThreeObjectToGlb(root: THREE.Object3D): Promise<ArrayBuffer> {
+  const exportRoot = buildCleanExportClone(root);
+  const exporter = new GLTFExporter();
+  try {
+    const result = await new Promise<ArrayBuffer | Record<string, unknown>>(
+      (resolve, reject) => {
+        exporter.parse(
+          exportRoot,
+          (output) => resolve(output as ArrayBuffer | Record<string, unknown>),
+          (err) => reject(err instanceof Error ? err : new Error("Failed to export GLB.")),
+          { binary: true },
+        );
+      },
+    );
+    if (result instanceof ArrayBuffer) {
+      return result;
+    }
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(result));
+    return jsonBytes.buffer;
+  } finally {
+    disposeObjectMaterialsAndGeoms(exportRoot);
+  }
+}
+
+export function exportThreeObjectToObj(root: THREE.Object3D): string {
+  const exportRoot = buildCleanExportClone(root);
+  try {
+    const exporter = new OBJExporter();
+    return exporter.parse(exportRoot);
+  } finally {
+    disposeObjectMaterialsAndGeoms(exportRoot);
+  }
 }
 
 export function formatBytes(bytes: number | null): string {

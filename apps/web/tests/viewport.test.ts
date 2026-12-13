@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   applyClientSideRepair,
   BLENDER_ORBIT_CONFIG,
+  buildExportFilename,
+  cloneThreeObject,
   clusterDefectHotspots,
   computeAutoFrameCamera,
   computeAxisPresetCamera,
@@ -12,9 +14,11 @@ import {
   createStressTestMesh,
   createStudioMatcapDataTexture,
   createUvCheckerDataTexture,
+  exportThreeObjectToObj,
   formatBytes,
   inspectThreeObject,
   parseObjFaceCounts,
+  rememberOriginalMaterial,
   resolveViewPieKey,
   selectLodStrategy,
 } from "../src/lib/viewport";
@@ -490,5 +494,26 @@ describe("mesh inspector and procedural shading textures", () => {
     expect(spots[0]?.center[0]).toBeGreaterThan(0.3);
     expect(spots[1]?.count).toBe(2);
     expect(spots[1]?.center[1]).toBeCloseTo(1.605, 2);
+  });
+
+  it("builds normalized export filenames and exports current mesh to OBJ cleanly", () => {
+    expect(buildExportFilename("Untitled.glb (Repaired)", "glb")).toBe("untitled_repaired.glb");
+    expect(buildExportFilename("Canonical Demo Humanoid", "obj")).toBe(
+      "canonical_demo_humanoid.obj",
+    );
+    expect(buildExportFilename("  ", "glb")).toBe("mesh.glb");
+
+    const origMat = new THREE.MeshStandardMaterial({ color: 0xff5522 });
+    const tempWireMat = new THREE.MeshBasicMaterial({ wireframe: true });
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), tempWireMat);
+    rememberOriginalMaterial(cube, origMat);
+
+    const objText = exportThreeObjectToObj(cube);
+    expect(objText).toContain("v ");
+    expect(objText).toContain("f ");
+    const cleanClone = cloneThreeObject(cube) as THREE.Mesh;
+    expect(cleanClone.material).toBeInstanceOf(THREE.MeshStandardMaterial);
+    // Verify original mesh in scene was not mutated during export
+    expect(cube.material).toBe(tempWireMat);
   });
 });
