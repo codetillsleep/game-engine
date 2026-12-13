@@ -1,0 +1,321 @@
+{
+  "schema_version": "1.0.0",
+  "poses_evaluated": 16,
+  "summary": {
+    "total_characters": 6,
+    "validator_pass_rate": 1.0,
+    "deformation_pass_rate": 1.0,
+    "engine_import_pass_rate": 1.0,
+    "max_edge_stretch_p99": 0.5533636365510138,
+    "max_volume_change_ratio": 0.13334876676173396,
+    "max_new_self_intersection_ratio": 0.04910714285714285
+  },
+  "characters": [
+    {
+      "character_id": "hero_tpose_standard",
+      "vertices": 396,
+      "faces": 752,
+      "validators_passed": true,
+      "failed_validator_codes": [],
+      "deformation_passed": true,
+      "failed_poses": [],
+      "max_edge_stretch_p99": 0.5047752173505902,
+      "max_volume_change_ratio": 0.11964552769481686,
+      "max_new_self_intersection_ratio": 0.039893617021276584,
+      "engine_imports_passed": true,
+      "engine_reports": {
+        "blender": {
+          "engine": "blender",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.4589154752093805e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unity": {
+          "engine": "unity",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.4589154752093805e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unreal": {
+          "engine": "unreal",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 100.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.458915495637484e-06,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        }
+      }
+    },
+    {
+      "character_id": "runner_apose_athletic",
+      "vertices": 396,
+      "faces": 752,
+      "validators_passed": true,
+      "failed_validator_codes": [],
+      "deformation_passed": true,
+      "failed_poses": [],
+      "max_edge_stretch_p99": 0.5533636365510138,
+      "max_volume_change_ratio": 0.13334876676173396,
+      "max_new_self_intersection_ratio": 0.022606382978723416,
+      "engine_imports_passed": true,
+      "engine_reports": {
+        "blender": {
+          "engine": "blender",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.601042762926056e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unity": {
+          "engine": "unity",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.601042762926056e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unreal": {
+          "engine": "unreal",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 100.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.601042772696019e-06,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        }
+      }
+    },
+    {
+      "character_id": "knight_armored_pauldrons",
+      "vertices": 474,
+      "faces": 896,
+      "validators_passed": true,
+      "failed_validator_codes": [],
+      "deformation_passed": true,
+      "failed_poses": [],
+      "max_edge_stretch_p99": 0.48527977628575,
+      "max_volume_change_ratio": 0.1118197595112331,
+      "max_new_self_intersection_ratio": 0.04910714285714285,
+      "engine_imports_passed": true,
+      "engine_reports": {
+        "blender": {
+          "engine": "blender",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.568456051818771e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unity": {
+          "engine": "unity",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.568456051818771e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unreal": {
+          "engine": "unreal",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 100.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.5684560464897e-06,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        }
+      }
+    },
+    {
+      "character_id": "heavy_broad_shoulders",
+      "vertices": 396,
+      "faces": 752,
+      "validators_passed": true,
+      "failed_validator_codes": [],
+      "deformation_passed": true,
+      "failed_poses": [],
+      "max_edge_stretch_p99": 0.5089031304612489,
+      "max_volume_change_ratio": 0.10425761515895379,
+      "max_new_self_intersection_ratio": 0.04255319148936171,
+      "engine_imports_passed": true,
+      "engine_reports": {
+        "blender": {
+          "engine": "blender",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.615234388578472e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unity": {
+          "engine": "unity",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.615234388578472e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unreal": {
+          "engine": "unreal",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 100.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.615234385913936e-06,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        }
+      }
+    },
+    {
+      "character_id": "compact_relaxed_arms",
+      "vertices": 396,
+      "faces": 752,
+      "validators_passed": true,
+      "failed_validator_codes": [],
+      "deformation_passed": true,
+      "failed_poses": [],
+      "max_edge_stretch_p99": 0.4071256204590874,
+      "max_volume_change_ratio": 0.11327637168413886,
+      "max_new_self_intersection_ratio": 0.04255319148936171,
+      "engine_imports_passed": true,
+      "engine_reports": {
+        "blender": {
+          "engine": "blender",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 4.303531886407086e-08,
+          "max_axis_alignment_error_deg": 0.0,
+          "max_weight_error": 0.0
+        },
+        "unity": {
+          "engine": "unity",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 4.3035319086115464e-08,
+          "max_axis_alignment_error_deg": 0.0,
+          "max_weight_error": 0.0
+        },
+        "unreal": {
+          "engine": "unreal",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 100.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 4.30353189528887e-06,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        }
+      }
+    },
+    {
+      "character_id": "asymmetric_prop_accessory",
+      "vertices": 422,
+      "faces": 800,
+      "validators_passed": true,
+      "failed_validator_codes": [],
+      "deformation_passed": true,
+      "failed_poses": [],
+      "max_edge_stretch_p99": 0.4861591746778828,
+      "max_volume_change_ratio": 0.11448228228699621,
+      "max_new_self_intersection_ratio": 0.028749999999999998,
+      "engine_imports_passed": true,
+      "engine_reports": {
+        "blender": {
+          "engine": "blender",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.4589154752093805e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unity": {
+          "engine": "unity",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 1.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.4589154752093805e-08,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        },
+        "unreal": {
+          "engine": "unreal",
+          "passed": true,
+          "bone_count": 24,
+          "scale_factor": 100.0,
+          "flipped_bones": [],
+          "hierarchy_errors": [],
+          "missing_required_bones": [],
+          "max_bind_identity_error": 5.458915495637484e-06,
+          "max_axis_alignment_error_deg": 8.537736462515939e-07,
+          "max_weight_error": 0.0
+        }
+      }
+    }
+  ]
+}

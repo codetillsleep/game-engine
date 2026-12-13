@@ -14,6 +14,18 @@ from rigcore.templates.humanoid import get_template
 
 SeverityType = Literal["error", "warn"]
 
+VALIDATOR_CODES: tuple[str, ...] = (
+    "SINGLE_ROOT",
+    "ACYCLIC_HIERARCHY",
+    "LR_SYMMETRY",
+    "BONE_LENGTH_BOUNDS",
+    "JOINTS_INSIDE_VOLUME",
+    "WEIGHTS_NORMALIZED",
+    "NO_UNWEIGHTED_VERTS",
+    "EXPORT_INFLUENCE_CAP",
+    "ISLAND_COVERAGE",
+)
+
 
 @dataclass(frozen=True)
 class ValidationCheck:
@@ -136,16 +148,26 @@ def _check_lr_symmetry(rig: Rig) -> ValidationCheck:
     )
 
 
-def _check_bone_lengths(rig: Rig) -> ValidationCheck:
+def _check_bone_lengths(
+    rig: Rig,
+    vertices: NDArray[np.float32] | NDArray[np.float64] | None = None,
+) -> ValidationCheck:
     heads = np.asarray([b.head for b in rig.bones], dtype=np.float64)
     tails = np.asarray([b.tail for b in rig.bones], dtype=np.float64)
     all_pts = np.vstack([heads, tails])
-    span = float(max(np.linalg.norm(all_pts.max(axis=0) - all_pts.min(axis=0)), 0.1))
+    rig_span = float(max(np.linalg.norm(all_pts.max(axis=0) - all_pts.min(axis=0)), 0.1))
+    if vertices is not None and vertices.shape[0] > 0:
+        v64 = np.asarray(vertices, dtype=np.float64)
+        ref_span = float(max(np.linalg.norm(v64.max(axis=0) - v64.min(axis=0)), 0.1))
+    else:
+        ref_span = rig_span
 
     bad: list[str] = []
     for bone in rig.bones:
         blen = math.dist(bone.head, bone.tail)
-        if blen < 1e-4 or blen > 2.0 * span:
+        max_frac = 0.70 * ref_span
+        min_bound = 1e-4 if bone.name.startswith(("eye_", "toe_")) else max(1e-4, 0.002 * ref_span)
+        if blen < min_bound or blen > max_frac:
             bad.append(f"{bone.name} ({blen:.4f}m)")
     ok = len(bad) == 0
     return ValidationCheck(
@@ -164,6 +186,8 @@ def _check_bone_lengths(rig: Rig) -> ValidationCheck:
 def _check_joints_inside_volume(
     rig: Rig,
     vertices: NDArray[np.float32] | NDArray[np.float64],
+    *,
+    faces: NDArray[np.int32] | NDArray[np.int64] | None = None,
 ) -> ValidationCheck:
     verts64 = np.asarray(vertices, dtype=np.float64)
     vmin = np.min(verts64, axis=0)
@@ -172,17 +196,25 @@ def _check_joints_inside_volume(
     pad = diag * 0.03
     lo = vmin - pad
     hi = vmax + pad
-    max_surface_dist = diag * 0.28
 
+    sample_pts = verts64
+    if faces is not None and faces.ndim == 2 and faces.shape[0] > 0:
+        faces32 = np.asarray(faces, dtype=np.int32)
+        tri_centers = np.mean(verts64[faces32], axis=1)
+        sample_pts = np.vstack([verts64, tri_centers])
+
+    limb_prefixes = ("upper_arm_", "lower_arm_", "hand_", "upper_leg_", "lower_leg_", "foot_")
     outside: list[str] = []
     for bone in rig.bones:
         h = np.asarray(bone.head, dtype=np.float64)
         if bool(np.any(h < lo) or np.any(h > hi)):
             outside.append(f"{bone.name} (outside AABB)")
             continue
-        dists_sq = np.sum((verts64 - h[None, :]) ** 2, axis=1)
+        dists_sq = np.sum((sample_pts - h[None, :]) ** 2, axis=1)
         nearest_dist = float(np.sqrt(np.min(dists_sq)))
-        if nearest_dist > max_surface_dist:
+        is_limb = faces is not None and bone.name.startswith(limb_prefixes)
+        max_dist = diag * (0.20 if is_limb else 0.28)
+        if nearest_dist > max_dist:
             outside.append(f"{bone.name} (dist={nearest_dist:.3f}m)")
 
     ok = len(outside) == 0
@@ -339,11 +371,11 @@ def validate_rig(
         _check_single_root(rig),
         _check_acyclic(rig),
         _check_lr_symmetry(rig),
-        _check_bone_lengths(rig),
+        _check_bone_lengths(rig, vertices=vertices),
     ]
 
     if vertices is not None and vertices.shape[0] > 0:
-        checks.append(_check_joints_inside_volume(rig, vertices))
+        checks.append(_check_joints_inside_volume(rig, vertices, faces=faces))
 
     if skin_weights is not None:
         checks.extend(_check_weights_and_islands(rig, skin_weights, faces, export_mode=export_mode))

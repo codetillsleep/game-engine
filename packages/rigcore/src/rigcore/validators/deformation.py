@@ -6,6 +6,7 @@ import io
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -46,6 +47,38 @@ DEFORMATION_POSES_12: dict[str, dict[str, tuple[float, float, float]]] = {
     "head_turn_tilt": {"neck": (10.0, 25.0, 0.0), "head": (-8.0, 20.0, 12.0)},
 }
 
+# Extended 16-pose diagnostic suite adding forearm twist, side bend, forward kick, shoulder shrug.
+DEFORMATION_POSES_16: dict[str, dict[str, tuple[float, float, float]]] = {
+    **DEFORMATION_POSES_12,
+    "forearm_twist_90": {
+        "lower_arm_L": (90.0, 0.0, 0.0),
+        "lower_arm_R": (-90.0, 0.0, 0.0),
+    },
+    "torso_side_bend": {
+        "spine": (0.0, 0.0, 18.0),
+        "chest": (0.0, 0.0, 16.0),
+    },
+    "kick_forward_L": {
+        "upper_leg_L": (-55.0, 0.0, 0.0),
+        "lower_leg_L": (10.0, 0.0, 0.0),
+    },
+    "shoulder_shrug": {
+        "shoulder_L": (0.0, 0.0, 20.0),
+        "shoulder_R": (0.0, 0.0, -20.0),
+    },
+}
+
+
+@dataclass(frozen=True)
+class DeformationThresholds:
+    """Acceptance thresholds for P3-19 deformation quality metrics."""
+
+    max_edge_stretch_p99: float = 1.25
+    max_outlier_displacement: float = 2.5
+    min_twist_collapse: float = 0.02
+    max_volume_change: float = 0.75
+    max_self_intersection_delta: float = 0.08
+
 
 @dataclass(frozen=True)
 class PoseDeformationMetric:
@@ -57,18 +90,41 @@ class PoseDeformationMetric:
     outlier_displacement_ratio: float
     twist_collapse_ratio: float
     volume_change_ratio: float
+    self_intersection_ratio: float = 0.0
+    new_self_intersection_ratio: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pose_name": self.pose_name,
+            "passed": self.passed,
+            "edge_stretch_p99": self.edge_stretch_p99,
+            "outlier_displacement_ratio": self.outlier_displacement_ratio,
+            "twist_collapse_ratio": self.twist_collapse_ratio,
+            "volume_change_ratio": self.volume_change_ratio,
+            "self_intersection_ratio": self.self_intersection_ratio,
+            "new_self_intersection_ratio": self.new_self_intersection_ratio,
+        }
 
 
 @dataclass(frozen=True)
 class DeformationSuiteReport:
-    """Aggregate pass/fail report across all 12 deformation poses."""
+    """Aggregate pass/fail report across all evaluated deformation poses."""
 
     passed: bool
     poses: list[PoseDeformationMetric]
+    rest_self_intersection_ratio: float = 0.0
 
     @property
     def failed_poses(self) -> list[str]:
         return [p.pose_name for p in self.poses if not p.passed]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "passed": self.passed,
+            "rest_self_intersection_ratio": self.rest_self_intersection_ratio,
+            "failed_poses": self.failed_poses,
+            "poses": [p.to_dict() for p in self.poses],
+        }
 
 
 def _euler_xyz_deg_to_mat3(rx_deg: float, ry_deg: float, rz_deg: float) -> NDArray[np.float64]:
@@ -163,6 +219,136 @@ def _triangle_areas_and_signed_vol(
     return areas, vol
 
 
+def _segment_triangle_hit(
+    p0: NDArray[np.float64],
+    p1: NDArray[np.float64],
+    a: NDArray[np.float64],
+    b: NDArray[np.float64],
+    c: NDArray[np.float64],
+) -> NDArray[np.bool_]:
+    """Vectorized Moller-Trumbore strict interior intersection test for [M, 3] segments."""
+    eps = 1e-4
+    d = p1 - p0
+    e1 = b - a
+    e2 = c - a
+    pvec = np.cross(d, e2)
+    det = np.sum(e1 * pvec, axis=1)
+    valid = np.abs(det) > 1e-10
+    safe_det = np.where(valid, det, 1.0)
+    inv_det = 1.0 / safe_det
+
+    tvec = p0 - a
+    u = np.sum(tvec * pvec, axis=1) * inv_det
+    qvec = np.cross(tvec, e1)
+    v = np.sum(d * qvec, axis=1) * inv_det
+    t = np.sum(e2 * qvec, axis=1) * inv_det
+    return np.asarray(
+        valid
+        & (u > eps)
+        & (v > eps)
+        & ((u + v) < 1.0 - eps)
+        & (t > eps)
+        & (t < 1.0 - eps),
+        dtype=np.bool_,
+    )
+
+
+def compute_self_intersection_ratio(
+    vertices: NDArray[np.float32] | NDArray[np.float64],
+    faces: NDArray[np.int32] | NDArray[np.int64],
+    *,
+    max_pairs: int = 20000,
+) -> tuple[float, int]:
+    """Return (intersecting_face_fraction, intersecting_pair_count) via spatial hash + MT."""
+    verts64 = np.asarray(vertices, dtype=np.float64)
+    faces32 = np.asarray(faces, dtype=np.int32)
+    n_faces = int(faces32.shape[0])
+    if n_faces < 2 or verts64.shape[0] < 3:
+        return 0.0, 0
+
+    tris = verts64[faces32]  # [F, 3, 3]
+    tri_min = np.min(tris, axis=1)
+    tri_max = np.max(tris, axis=1)
+    span = verts64.max(axis=0) - verts64.min(axis=0)
+    bbox_diag = float(max(np.linalg.norm(span), 1e-3))
+
+    edge_sample = np.linalg.norm(tris[:, 1] - tris[:, 0], axis=1)
+    med_edge = float(np.median(edge_sample)) if edge_sample.size else bbox_diag * 0.05
+    cell_size = max(bbox_diag / 20.0, med_edge * 1.5, 1e-4)
+
+    cmin = np.floor(tri_min / cell_size).astype(np.int64)
+    cmax = np.floor(tri_max / cell_size).astype(np.int64)
+    grid: dict[tuple[int, int, int], list[int]] = {}
+    for f_idx in range(n_faces):
+        x0, y0, z0 = int(cmin[f_idx, 0]), int(cmin[f_idx, 1]), int(cmin[f_idx, 2])
+        x1, y1, z1 = int(cmax[f_idx, 0]), int(cmax[f_idx, 1]), int(cmax[f_idx, 2])
+        # Guard degenerate giant triangles from flooding every grid cell.
+        if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 64:
+            x1 = min(x1, x0 + 3)
+            y1 = min(y1, y0 + 3)
+            z1 = min(z1, z0 + 3)
+        for ix in range(x0, x1 + 1):
+            for iy in range(y0, y1 + 1):
+                for iz in range(z0, z1 + 1):
+                    grid.setdefault((ix, iy, iz), []).append(f_idx)
+
+    cand_set: set[tuple[int, int]] = set()
+    for bucket in grid.values():
+        m = len(bucket)
+        if m < 2 or m > 128:
+            continue
+        for i in range(m):
+            fi = bucket[i]
+            for j in range(i + 1, m):
+                fj = bucket[j]
+                cand_set.add((fi, fj) if fi < fj else (fj, fi))
+                if len(cand_set) >= max_pairs:
+                    break
+            if len(cand_set) >= max_pairs:
+                break
+        if len(cand_set) >= max_pairs:
+            break
+
+    if not cand_set:
+        return 0.0, 0
+
+    pairs = np.asarray(sorted(cand_set), dtype=np.int32)
+    f_a = pairs[:, 0]
+    f_b = pairs[:, 1]
+
+    # Exclude pairs sharing any vertex index
+    v_a = faces32[f_a]
+    v_b = faces32[f_b]
+    shared = (
+        (v_a[:, 0:1] == v_b).any(axis=1)
+        | (v_a[:, 1:2] == v_b).any(axis=1)
+        | (v_a[:, 2:3] == v_b).any(axis=1)
+    )
+    aabb_overlap = np.all(
+        (tri_min[f_a] <= tri_max[f_b] + 1e-6) & (tri_min[f_b] <= tri_max[f_a] + 1e-6),
+        axis=1,
+    )
+    keep = (~shared) & aabb_overlap
+    if not bool(np.any(keep)):
+        return 0.0, 0
+
+    f_a = f_a[keep]
+    f_b = f_b[keep]
+    t1 = tris[f_a]
+    t2 = tris[f_b]
+
+    hits = np.zeros((f_a.shape[0],), dtype=np.bool_)
+    for e_i, e_j in ((0, 1), (1, 2), (2, 0)):
+        hits |= _segment_triangle_hit(t1[:, e_i], t1[:, e_j], t2[:, 0], t2[:, 1], t2[:, 2])
+        hits |= _segment_triangle_hit(t2[:, e_i], t2[:, e_j], t1[:, 0], t1[:, 1], t1[:, 2])
+
+    pair_count = int(np.sum(hits))
+    if pair_count == 0:
+        return 0.0, 0
+    hit_faces = np.unique(np.concatenate([f_a[hits], f_b[hits]]))
+    return float(hit_faces.size) / float(n_faces), pair_count
+
+
 def run_deformation_suite(
     vertices: NDArray[np.float32] | NDArray[np.float64],
     faces: NDArray[np.int32] | NDArray[np.int64],
@@ -170,10 +356,13 @@ def run_deformation_suite(
     skin_weights: SparseSkinWeights,
     *,
     poses: Mapping[str, PoseRotations] | None = None,
+    thresholds: DeformationThresholds | None = None,
 ) -> DeformationSuiteReport:
-    """Evaluate all 12 canonical poses and return geometric deformation quality metrics."""
+    """Evaluate all canonical poses and return geometric + self-intersection deformation metrics."""
     rest_v = np.asarray(vertices, dtype=np.float64)
     faces32 = np.asarray(faces, dtype=np.int32)
+    cfg = thresholds if thresholds is not None else DeformationThresholds()
+    rest_si_ratio, _ = compute_self_intersection_ratio(rest_v, faces32)
     bbox_span = rest_v.max(axis=0) - rest_v.min(axis=0)
     bbox_diag = float(max(np.linalg.norm(bbox_span), 1e-3))
     bbox_vol = float(max(np.prod(np.maximum(bbox_span, 1e-3)), 1e-4))
@@ -233,11 +422,14 @@ def run_deformation_suite(
             collapse_p01 = 1.0
 
         vol_change = abs(posed_vol - rest_vol) / vol_denom
+        posed_si_ratio, _ = compute_self_intersection_ratio(posed_v, faces32)
+        new_si_ratio = max(0.0, posed_si_ratio - rest_si_ratio)
         pose_ok = (
-            stretch_p99 <= 1.25
-            and outlier_ratio <= 2.5
-            and collapse_p01 >= 0.02
-            and vol_change <= 0.75
+            stretch_p99 <= cfg.max_edge_stretch_p99
+            and outlier_ratio <= cfg.max_outlier_displacement
+            and collapse_p01 >= cfg.min_twist_collapse
+            and vol_change <= cfg.max_volume_change
+            and new_si_ratio <= cfg.max_self_intersection_delta
         )
         metrics.append(
             PoseDeformationMetric(
@@ -247,12 +439,15 @@ def run_deformation_suite(
                 outlier_displacement_ratio=outlier_ratio,
                 twist_collapse_ratio=collapse_p01,
                 volume_change_ratio=vol_change,
+                self_intersection_ratio=posed_si_ratio,
+                new_self_intersection_ratio=new_si_ratio,
             )
         )
 
     return DeformationSuiteReport(
         passed=all(m.passed for m in metrics),
         poses=metrics,
+        rest_self_intersection_ratio=rest_si_ratio,
     )
 
 

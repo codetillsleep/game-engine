@@ -30,6 +30,7 @@ Per `AI_3D_PLATFORM.prd` Section 0 and Section 14, every dependency, dataset, an
 | safetensors | Safe Tensor Weight Serialization | Apache-2.0 | Yes | Standard Apache-2.0 attribution; mandatory weight format with SHA-256 verification | P2-16 (2026-12-12) |
 | DVC | Offline Dataset Versioning CLI | Apache-2.0 | Yes | Offline ML CLI tooling only; never imported by `/apps` or `/workers` | P2-13 (2026-12-12) |
 | Synthetic Golden Mesh Set (`tests/golden_meshes`) | Procedural Golden Test Fixtures | CC0-1.0 | Yes | Generated deterministically in-repo via `ml.dataset.golden` | P2-12 (2026-12-12) |
+| Synthetic Golden Characters Set (`tests/golden_characters`) | Procedural Golden Character Fixtures | CC0-1.0 | Yes | Generated deterministically in-repo via `ml.eval.golden_rig_regression` | P3-20 (2026-12-14) |
 | Synthetic Conformance Corpus (`tests/conformance_corpus`) | Procedural Conformance Fixtures | CC0-1.0 | Yes | Generated deterministically in-repo via `tests/conformance_corpus/generate_corpus.py` | P1-18 (2026-12-12) |
 
 ## Requires Legal Review Before Adoption (PRD Section 14)

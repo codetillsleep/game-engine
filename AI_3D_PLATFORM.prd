@@ -261,9 +261,9 @@ Fallback: low model confidence => classical path (landmark-fitted template + Ble
 - [x] P3-16 Baselines to beat: Blender heat-diffusion, geodesic voxel binding (+ one published learned method if license allows)
 - [x] P3-17 Training: AMP, DDP, fixed seeds, augmentation (random pose, scale/proportion jitter, noise, remesh, partial occlusion, mirror)
 ### M6 Validation + deformation suite (parallel)
-- [ ] P3-18 Validators: single root, acyclic, L/R symmetry, bone length bounds, joints inside volume, weights normalized, no unweighted verts, <=4 influences on export, island coverage. Each returns a pass/fail CODE
-- [ ] P3-19 12+ poses: arm raise, elbow 90, knee bend, hip flex, spine twist, head turn... metrics: volume change, self-intersection, twist collapse, outlier displacement
-- [ ] P3-20 Golden characters regression set tracked every release
+- [x] P3-18 Validators: single root, acyclic, L/R symmetry, bone length bounds, joints inside volume, weights normalized, no unweighted verts, <=4 influences on export, island coverage. Each returns a pass/fail CODE
+- [x] P3-19 12+ poses: arm raise, elbow 90, knee bend, hip flex, spine twist, head turn... metrics: volume change, self-intersection, twist collapse, outlier displacement
+- [x] P3-20 Golden characters regression set tracked every release
 ### M7 Rig editor + correction (parallel)
 - [ ] P3-21 Skeleton overlay, bone select, per-bone weight heatmap, FK posing
 - [ ] P3-22 Joint move with symmetry mirror, rename, reparent (template limits), roll edit
