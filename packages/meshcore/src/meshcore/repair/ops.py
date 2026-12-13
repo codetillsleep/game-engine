@@ -460,6 +460,94 @@ def stitch_t_junctions(
     bmax = np.max(verts64, axis=0)
     bbox_diag = float(max(np.linalg.norm(bmax - bmin), 1e-3))
 
+    # Weld micro-gap open-boundary seam corners before running T-junction edge splits.
+    welded_corners = 0
+    seam_tol = min(max(bbox_diag * 0.0005, 1e-4), 1e-3)
+    seam_tol_sq = seam_tol * seam_tol
+    same_tri_pairs: set[tuple[int, int]] = set()
+    init_edge_counts: dict[tuple[int, int], int] = defaultdict(int)
+    for fi in range(faces.shape[0]):
+        a, b, c = int(faces[fi, 0]), int(faces[fi, 1]), int(faces[fi, 2])
+        for u, v in ((a, b), (b, c), (c, a)):
+            pair = (u, v) if u < v else (v, u)
+            same_tri_pairs.add(pair)
+            if u != v:
+                init_edge_counts[pair] += 1
+
+    boundary_corner_verts = sorted(
+        {vi for edge, cnt in init_edge_counts.items() if cnt == 1 for vi in edge}
+    )
+    if len(boundary_corner_verts) > 1:
+        b_grid: dict[tuple[int, int, int], list[int]] = defaultdict(list)
+        for vi in boundary_corner_verts:
+            p = verts64[vi]
+            key = (
+                int(np.floor(p[0] / seam_tol)),
+                int(np.floor(p[1] / seam_tol)),
+                int(np.floor(p[2] / seam_tol)),
+            )
+            b_grid[key].append(vi)
+
+        uf_parent = list(range(verts64.shape[0]))
+
+        def _uf_find(x: int) -> int:
+            while uf_parent[x] != x:
+                uf_parent[x] = uf_parent[uf_parent[x]]
+                x = uf_parent[x]
+            return x
+
+        for vi in boundary_corner_verts:
+            p = verts64[vi]
+            gx = int(np.floor(p[0] / seam_tol))
+            gy = int(np.floor(p[1] / seam_tol))
+            gz = int(np.floor(p[2] / seam_tol))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        for vj in b_grid.get((gx + dx, gy + dy, gz + dz), ()):
+                            if vj <= vi or (vi, vj) in same_tri_pairs:
+                                continue
+                            diff = verts64[vj] - p
+                            if float(np.dot(diff, diff)) <= seam_tol_sq:
+                                ra, rb = _uf_find(vi), _uf_find(vj)
+                                if ra != rb:
+                                    if ra < rb:
+                                        uf_parent[rb] = ra
+                                    else:
+                                        uf_parent[ra] = rb
+
+        clusters: dict[int, list[int]] = defaultdict(list)
+        for vi in boundary_corner_verts:
+            clusters[_uf_find(vi)].append(vi)
+
+        remap = np.arange(verts64.shape[0], dtype=np.int32)
+        for members in clusters.values():
+            if len(members) <= 1:
+                continue
+            shares_edge = any(
+                (min(members[i], members[j]), max(members[i], members[j])) in same_tri_pairs
+                for i in range(len(members))
+                for j in range(i + 1, len(members))
+            )
+            if shares_edge:
+                continue
+            rep = min(members)
+            verts64[rep] = np.mean(verts64[members], axis=0)
+            for m in members:
+                if m != rep:
+                    remap[m] = rep
+                    welded_corners += 1
+
+        if welded_corners > 0:
+            faces = np.ascontiguousarray(remap[faces], dtype=np.int32)
+            non_degen = (
+                (faces[:, 0] != faces[:, 1])
+                & (faces[:, 1] != faces[:, 2])
+                & (faces[:, 0] != faces[:, 2])
+            )
+            faces = np.ascontiguousarray(faces[non_degen], dtype=np.int32)
+            verts64, faces, _unused_map = _compact_vertices(verts64, faces)
+
     total_splits = 0
     total_edges_split = 0
 
@@ -602,25 +690,35 @@ def stitch_t_junctions(
         if pass_splits == 0:
             break
 
-    if total_splits == 0:
+    if total_splits == 0 and welded_corners == 0:
         return mesh, RepairChangeEntry(
             operation="stitch_t_junctions",
             applied=False,
             summary="No T-junction seams detected.",
-            details={"stitched_vertices": 0, "split_edges": 0},
+            details={
+                "stitched_vertices": 0,
+                "split_edges": 0,
+                "welded_seam_corners": 0,
+            },
         )
 
     rebuilt = _rebuild_canonical_mesh(mesh, verts64, faces)
+    summary_parts: list[str] = []
+    if welded_corners > 0:
+        summary_parts.append(f"Welded {welded_corners} open-boundary seam corner(s).")
+    if total_splits > 0:
+        summary_parts.append(
+            f"Stitched {total_splits} T-junction vertex/vertices across "
+            f"{total_edges_split} edge(s)."
+        )
     return rebuilt, RepairChangeEntry(
         operation="stitch_t_junctions",
         applied=True,
-        summary=(
-            f"Stitched {total_splits} T-junction vertex/vertices across "
-            f"{total_edges_split} edge(s)."
-        ),
+        summary=" ".join(summary_parts),
         details={
             "stitched_vertices": total_splits,
             "split_edges": total_edges_split,
+            "welded_seam_corners": welded_corners,
         },
     )
 

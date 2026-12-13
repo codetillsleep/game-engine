@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { OBJExporter } from "three/examples/jsm/exporters/OBJExporter.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 
 export type ShadingMode =
@@ -1075,12 +1074,14 @@ export function inspectThreeObject(
       const getIdx = (t: number, corner: number): number =>
         index ? index.getX(t * 3 + corner) : t * 3 + corner;
 
+      const normalAttr = geom.getAttribute("normal");
       // Coincident vertex key -> canonical integer ID per mesh.
       const posKeyToCanon = new Map<string, number>();
       const canonVerts: Array<[number, number, number]> = [];
       const canonToRawVert: number[] = [];
       const vertToCanon = new Int32Array(pos.count);
-      const seenPosNorm = new Set<string>();
+      const seenDupUvKey = new Set<string>();
+      const seenPosNoUv = new Map<string, number[]>();
       for (let vi = 0; vi < pos.count; vi += 1) {
         const x = pos.getX(vi);
         const y = pos.getY(vi);
@@ -1095,12 +1096,50 @@ export function inspectThreeObject(
         }
         vertToCanon[vi] = cid;
 
-        if (!uvAttr) {
-          if (seenPosNorm.has(pk)) {
+        if (uvAttr) {
+          const normPart = normalAttr
+            ? `|${Math.round(normalAttr.getX(vi) * 1e2)},${Math.round(normalAttr.getY(vi) * 1e2)},${Math.round(normalAttr.getZ(vi) * 1e2)}`
+            : "";
+          const uvKey = `${pk}|${Math.round(uvAttr.getX(vi) * 1e4)},${Math.round(uvAttr.getY(vi) * 1e4)}${normPart}`;
+          if (seenDupUvKey.has(uvKey)) {
             duplicateVerts += 1;
             pushWorldPoint(dupPoints, pos, vi, meshObj.matrixWorld, tmpA);
           } else {
-            seenPosNorm.add(pk);
+            seenDupUvKey.add(uvKey);
+          }
+        } else {
+          const bucket = seenPosNoUv.get(pk);
+          if (!bucket) {
+            seenPosNoUv.set(pk, [vi]);
+          } else if (normalAttr) {
+            const nx = normalAttr.getX(vi);
+            const ny = normalAttr.getY(vi);
+            const nz = normalAttr.getZ(vi);
+            const nLen = Math.hypot(nx, ny, nz);
+            let sameSideDup = false;
+            for (const prevIdx of bucket) {
+              const px = normalAttr.getX(prevIdx);
+              const py = normalAttr.getY(prevIdx);
+              const pz = normalAttr.getZ(prevIdx);
+              const pLen = Math.hypot(px, py, pz);
+              if (nLen <= 1e-9 || pLen <= 1e-9) {
+                sameSideDup = true;
+                break;
+              }
+              if ((nx * px + ny * py + nz * pz) / (nLen * pLen) >= -0.5) {
+                sameSideDup = true;
+                break;
+              }
+            }
+            if (sameSideDup) {
+              duplicateVerts += 1;
+              pushWorldPoint(dupPoints, pos, vi, meshObj.matrixWorld, tmpA);
+            } else {
+              bucket.push(vi);
+            }
+          } else {
+            duplicateVerts += 1;
+            pushWorldPoint(dupPoints, pos, vi, meshObj.matrixWorld, tmpA);
           }
         }
       }
@@ -1589,6 +1628,85 @@ function addVertexColorsToGeometry(
   return geometry;
 }
 
+function weldExactVertices(geom: THREE.BufferGeometry): THREE.BufferGeometry {
+  const posAttr = geom.getAttribute("position");
+  if (!posAttr) return geom;
+
+  const normalAttr = geom.getAttribute("normal");
+  const uvAttr = geom.getAttribute("uv");
+  const colorAttr = geom.getAttribute("color");
+  const indexAttr = geom.getIndex();
+
+  const keyToNew = new Map<string, number>();
+  const remap = new Int32Array(posAttr.count);
+  const nextPos: number[] = [];
+  const nextNorm: number[] | null = normalAttr ? [] : null;
+  const nextUv: number[] | null = uvAttr ? [] : null;
+  const nextCol: number[] | null = colorAttr ? [] : null;
+  let newCount = 0;
+
+  for (let i = 0; i < posAttr.count; i += 1) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const z = posAttr.getZ(i);
+    let key = posKey(x, y, z, 1e5);
+    if (uvAttr) {
+      key = `${key}|${Math.round(uvAttr.getX(i) * 1e4)},${Math.round(uvAttr.getY(i) * 1e4)}`;
+    }
+    if (normalAttr) {
+      key = `${key}|${Math.round(normalAttr.getX(i) * 1e2)},${Math.round(normalAttr.getY(i) * 1e2)},${Math.round(normalAttr.getZ(i) * 1e2)}`;
+    }
+
+    let mapped = keyToNew.get(key);
+    if (mapped === undefined) {
+      mapped = newCount;
+      newCount += 1;
+      keyToNew.set(key, mapped);
+      nextPos.push(x, y, z);
+      if (nextNorm && normalAttr) {
+        nextNorm.push(normalAttr.getX(i), normalAttr.getY(i), normalAttr.getZ(i));
+      }
+      if (nextUv && uvAttr) {
+        nextUv.push(uvAttr.getX(i), uvAttr.getY(i));
+      }
+      if (nextCol && colorAttr) {
+        nextCol.push(colorAttr.getX(i), colorAttr.getY(i), colorAttr.getZ(i));
+      }
+    }
+    remap[i] = mapped;
+  }
+
+  if (newCount === posAttr.count) {
+    return geom;
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute("position", new THREE.BufferAttribute(new Float32Array(nextPos), 3));
+  if (nextNorm) {
+    out.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(nextNorm), 3));
+  }
+  if (nextUv) {
+    out.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(nextUv), 2));
+  }
+  if (nextCol) {
+    out.setAttribute("color", new THREE.BufferAttribute(new Float32Array(nextCol), 3));
+  }
+
+  const triCount = indexAttr
+    ? Math.floor(indexAttr.count / 3)
+    : Math.floor(posAttr.count / 3);
+  const indices: number[] = [];
+  for (let t = 0; t < triCount; t += 1) {
+    const a = remap[indexAttr ? indexAttr.getX(t * 3) : t * 3] ?? 0;
+    const b = remap[indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1] ?? 0;
+    const c = remap[indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2] ?? 0;
+    indices.push(a, b, c);
+  }
+  out.setIndex(indices);
+  geom.dispose();
+  return out;
+}
+
 export function createDefaultDemoHumanoidGroup(): THREE.Group {
   const group = new THREE.Group();
   group.name = "CanonicalDemoHumanoid";
@@ -1647,6 +1765,7 @@ export function createDefaultDemoHumanoidGroup(): THREE.Group {
   ];
 
   for (const part of parts) {
+    part.geometry = weldExactVertices(part.geometry);
     addVertexColorsToGeometry(part.geometry, [part.color[0], part.color[1], part.color[2], 1]);
     const mat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(part.color[0], part.color[1], part.color[2]),
@@ -1844,18 +1963,26 @@ function repairBufferGeometry(
 
   if (ops.has("merge_duplicates")) {
     const keyBuckets = new Map<string, number[]>();
+    const canonPosBySpatial = new Map<string, [number, number, number]>();
     const remap = new Int32Array(verts.length);
     const weldedVerts: Array<[number, number, number]> = [];
     const weldedNormalsSum: Array<[number, number, number]> | null = normals ? [] : null;
     const weldedUvs: Array<[number, number]> | null = uvs ? [] : null;
     const weldedColors: Array<[number, number, number]> | null = colors ? [] : null;
+    let snappedSeamCount = 0;
 
     for (let i = 0; i < verts.length; i += 1) {
       const v = verts[i] as [number, number, number];
-      let key = posKey(v[0], v[1], v[2], 1e5);
+      const spatialKey = posKey(v[0], v[1], v[2], 1e5);
+      let canonPos = canonPosBySpatial.get(spatialKey);
+      if (!canonPos) {
+        canonPos = [v[0], v[1], v[2]];
+        canonPosBySpatial.set(spatialKey, canonPos);
+      }
+      let key = spatialKey;
       if (uvs) {
         const uv = uvs[i] ?? [0, 0];
-        key = `${key}|${Math.round(uv[0] * 1e4)},${Math.round(uv[1] * 1e4)}`;
+        key = `${spatialKey}|${Math.round(uv[0] * 1e4)},${Math.round(uv[1] * 1e4)}`;
       }
       const ni = normals ? normals[i] ?? [0, 1, 0] : null;
       const bucket = keyBuckets.get(key);
@@ -1888,7 +2015,10 @@ function repairBufferGeometry(
         mapped = weldedVerts.length;
         if (bucket) bucket.push(mapped);
         else keyBuckets.set(key, [mapped]);
-        weldedVerts.push(v);
+        if (v[0] !== canonPos[0] || v[1] !== canonPos[1] || v[2] !== canonPos[2]) {
+          snappedSeamCount += 1;
+        }
+        weldedVerts.push([canonPos[0], canonPos[1], canonPos[2]]);
         if (weldedNormalsSum && ni) {
           weldedNormalsSum.push([ni[0], ni[1], ni[2]]);
         }
@@ -1908,7 +2038,7 @@ function repairBufferGeometry(
     }
 
     const mergedCount = verts.length - weldedVerts.length;
-    if (mergedCount > 0) {
+    if (mergedCount > 0 || snappedSeamCount > 0) {
       verts = weldedVerts;
       if (weldedNormalsSum) {
         normals = weldedNormalsSum.map(([nx, ny, nz]) => {
@@ -1919,7 +2049,11 @@ function repairBufferGeometry(
       uvs = weldedUvs;
       colors = weldedColors;
       tris = tris.map(([a, b, c]) => [remap[a] ?? 0, remap[b] ?? 0, remap[c] ?? 0]);
-      changes.push(`Merged ${mergedCount} duplicate vertex/vertices.`);
+      if (mergedCount > 0) {
+        changes.push(`Merged ${mergedCount} duplicate vertex/vertices.`);
+      } else {
+        changes.push(`Unified ${snappedSeamCount} UV-seam coordinate(s).`);
+      }
     }
   }
 
@@ -1939,6 +2073,240 @@ function repairBufferGeometry(
   }
 
   if (ops.has("stitch_t_junctions") && tris.length > 0) {
+    // Weld micro-gap open-boundary seam corners before running T-junction edge splits.
+    {
+      let minX = Infinity;
+      let minY = Infinity;
+      let minZ = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let maxZ = -Infinity;
+      for (const v of verts) {
+        if (v[0] < minX) minX = v[0];
+        if (v[1] < minY) minY = v[1];
+        if (v[2] < minZ) minZ = v[2];
+        if (v[0] > maxX) maxX = v[0];
+        if (v[1] > maxY) maxY = v[1];
+        if (v[2] > maxZ) maxZ = v[2];
+      }
+      const diag = Math.max(Math.hypot(maxX - minX, maxY - minY, maxZ - minZ), 1e-3);
+      const seamTol = Math.min(Math.max(diag * 0.0005, 1e-4), 1e-3);
+      const seamTolSq = seamTol * seamTol;
+
+      const sameTriPairs = new Set<string>();
+      const bEdgeCounts = new Map<string, { count: number; rawA: number; rawB: number }>();
+      const pairKey = (u: number, v: number): string => (u < v ? `${u}:${v}` : `${v}:${u}`);
+      const posCanonMap = new Map<string, number>();
+      const rawToCanon = verts.map((v) => {
+        const k = posKey(v[0], v[1], v[2], 1e5);
+        let cid = posCanonMap.get(k);
+        if (cid === undefined) {
+          cid = posCanonMap.size;
+          posCanonMap.set(k, cid);
+        }
+        return cid;
+      });
+
+      for (const [a, b, c] of tris) {
+        sameTriPairs.add(pairKey(a, b));
+        sameTriPairs.add(pairKey(b, c));
+        sameTriPairs.add(pairKey(c, a));
+        const ca = rawToCanon[a] ?? 0;
+        const cb = rawToCanon[b] ?? 0;
+        const cc = rawToCanon[c] ?? 0;
+        for (const [cu, cv, ra, rb] of [
+          [ca, cb, a, b],
+          [cb, cc, b, c],
+          [cc, ca, c, a],
+        ] as Array<[number, number, number, number]>) {
+          if (cu === cv) continue;
+          const ek = pairKey(cu, cv);
+          const rec = bEdgeCounts.get(ek);
+          if (rec) rec.count += 1;
+          else bEdgeCounts.set(ek, { count: 1, rawA: ra, rawB: rb });
+        }
+      }
+
+      const boundaryRawSet = new Set<number>();
+      for (const rec of bEdgeCounts.values()) {
+        if (rec.count === 1) {
+          boundaryRawSet.add(rec.rawA);
+          boundaryRawSet.add(rec.rawB);
+        }
+      }
+      const boundaryRawVerts = Array.from(boundaryRawSet);
+      if (boundaryRawVerts.length > 1) {
+        const bGrid = new Map<string, number[]>();
+        for (const vi of boundaryRawVerts) {
+          const p = verts[vi] as [number, number, number];
+          const gx = Math.floor(p[0] / seamTol);
+          const gy = Math.floor(p[1] / seamTol);
+          const gz = Math.floor(p[2] / seamTol);
+          const gk = `${gx},${gy},${gz}`;
+          const bucket = bGrid.get(gk);
+          if (bucket) bucket.push(vi);
+          else bGrid.set(gk, [vi]);
+        }
+
+        const ufParent = new Int32Array(verts.length);
+        for (let i = 0; i < verts.length; i += 1) ufParent[i] = i;
+        const ufFind = (x: number): number => {
+          let curr = x;
+          while (ufParent[curr] !== curr) {
+            ufParent[curr] = ufParent[ufParent[curr] as number] as number;
+            curr = ufParent[curr] as number;
+          }
+          return curr;
+        };
+
+        for (const vi of boundaryRawVerts) {
+          const p = verts[vi] as [number, number, number];
+          const gx = Math.floor(p[0] / seamTol);
+          const gy = Math.floor(p[1] / seamTol);
+          const gz = Math.floor(p[2] / seamTol);
+          const ni = normals ? normals[vi] ?? [0, 1, 0] : null;
+          for (let dx = -1; dx <= 1; dx += 1) {
+            for (let dy = -1; dy <= 1; dy += 1) {
+              for (let dz = -1; dz <= 1; dz += 1) {
+                const bucket = bGrid.get(`${gx + dx},${gy + dy},${gz + dz}`);
+                if (!bucket) continue;
+                for (const vj of bucket) {
+                  if (vj <= vi) continue;
+                  if (sameTriPairs.has(pairKey(vi, vj))) continue;
+                  const pj = verts[vj] as [number, number, number];
+                  const ddx = pj[0] - p[0];
+                  const ddy = pj[1] - p[1];
+                  const ddz = pj[2] - p[2];
+                  if (ddx * ddx + ddy * ddy + ddz * ddz > seamTolSq) continue;
+                  if (ni && normals) {
+                    const nj = normals[vj] ?? [0, 1, 0];
+                    const dot = ni[0] * nj[0] + ni[1] * nj[1] + ni[2] * nj[2];
+                    if (dot < -0.5) continue;
+                  }
+                  const ra = ufFind(vi);
+                  const rb = ufFind(vj);
+                  if (ra !== rb) {
+                    if (ra < rb) ufParent[rb] = ra;
+                    else ufParent[ra] = rb;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        const clusters = new Map<number, number[]>();
+        for (const vi of boundaryRawVerts) {
+          const root = ufFind(vi);
+          const list = clusters.get(root);
+          if (list) list.push(vi);
+          else clusters.set(root, [vi]);
+        }
+
+        const rawRemap = new Int32Array(verts.length);
+        for (let i = 0; i < verts.length; i += 1) rawRemap[i] = i;
+        let weldedCorners = 0;
+        let snappedCorners = 0;
+
+        for (const members of clusters.values()) {
+          if (members.length <= 1) continue;
+          let sharesEdge = false;
+          for (let i = 0; i < members.length && !sharesEdge; i += 1) {
+            for (let j = i + 1; j < members.length; j += 1) {
+              if (sameTriPairs.has(pairKey(members[i] as number, members[j] as number))) {
+                sharesEdge = true;
+                break;
+              }
+            }
+          }
+          if (sharesEdge) continue;
+
+          let sx = 0;
+          let sy = 0;
+          let sz = 0;
+          for (const vi of members) {
+            const p = verts[vi] as [number, number, number];
+            sx += p[0];
+            sy += p[1];
+            sz += p[2];
+          }
+          const avgPos: [number, number, number] = [
+            sx / members.length,
+            sy / members.length,
+            sz / members.length,
+          ];
+          for (const vi of members) {
+            const p = verts[vi] as [number, number, number];
+            if (p[0] !== avgPos[0] || p[1] !== avgPos[1] || p[2] !== avgPos[2]) {
+              verts[vi] = [avgPos[0], avgPos[1], avgPos[2]];
+              snappedCorners += 1;
+            }
+          }
+
+          if (!uvs) {
+            const rep = members[0] as number;
+            for (let i = 1; i < members.length; i += 1) {
+              const m = members[i] as number;
+              rawRemap[m] = rep;
+              weldedCorners += 1;
+              if (normals) {
+                const nr = normals[rep] as [number, number, number];
+                const nm = normals[m] as [number, number, number];
+                const ax = nr[0] + nm[0];
+                const ay = nr[1] + nm[1];
+                const az = nr[2] + nm[2];
+                const len = Math.hypot(ax, ay, az);
+                normals[rep] = len > 1e-9 ? [ax / len, ay / len, az / len] : nr;
+              }
+            }
+          } else {
+            const reps: number[] = [];
+            for (const m of members) {
+              const uvm = uvs[m] ?? [0, 0];
+              const matchRep = reps.find((r) => {
+                const uvr = uvs?.[r] ?? [0, 0];
+                return Math.hypot(uvm[0] - uvr[0], uvm[1] - uvr[1]) <= 1e-3;
+              });
+              if (matchRep === undefined) {
+                reps.push(m);
+              } else {
+                rawRemap[m] = matchRep;
+                weldedCorners += 1;
+                if (normals) {
+                  const nr = normals[matchRep] as [number, number, number];
+                  const nm = normals[m] as [number, number, number];
+                  const ax = nr[0] + nm[0];
+                  const ay = nr[1] + nm[1];
+                  const az = nr[2] + nm[2];
+                  const len = Math.hypot(ax, ay, az);
+                  normals[matchRep] = len > 1e-9 ? [ax / len, ay / len, az / len] : nr;
+                }
+              }
+            }
+          }
+        }
+
+        if (weldedCorners > 0 || snappedCorners > 0) {
+          if (weldedCorners > 0) {
+            tris = tris
+              .map(
+                ([a, b, c]) =>
+                  [rawRemap[a] ?? a, rawRemap[b] ?? b, rawRemap[c] ?? c] as [
+                    number,
+                    number,
+                    number,
+                  ],
+              )
+              .filter(([a, b, c]) => a !== b && b !== c && a !== c);
+          }
+          const cornerCount = Math.max(weldedCorners, Math.floor(snappedCorners / 2));
+          if (cornerCount > 0) {
+            changes.push(`Welded ${cornerCount} open-boundary seam corner(s).`);
+          }
+        }
+      }
+    }
+
     let totalSplits = 0;
     let totalEdgesSplit = 0;
 
@@ -3016,8 +3384,96 @@ export async function exportThreeObjectToGlb(root: THREE.Object3D): Promise<Arra
 export function exportThreeObjectToObj(root: THREE.Object3D): string {
   const exportRoot = buildCleanExportClone(root);
   try {
-    const exporter = new OBJExporter();
-    return exporter.parse(exportRoot);
+    exportRoot.updateMatrixWorld(true);
+    const lines: string[] = ["# Exported by AI 3D Platform (welded vertex positions)"];
+    let vOffset = 0;
+    let vtOffset = 0;
+    let vnOffset = 0;
+    let meshIdx = 0;
+
+    const tmpPos = new THREE.Vector3();
+    const tmpNorm = new THREE.Vector3();
+    const normalMatrixWorld = new THREE.Matrix3();
+
+    exportRoot.traverse((child) => {
+      if (!(child instanceof THREE.Mesh) || !(child.geometry instanceof THREE.BufferGeometry)) {
+        return;
+      }
+      const geom = child.geometry;
+      const posAttr = geom.getAttribute("position");
+      if (!posAttr || posAttr.count === 0) return;
+
+      meshIdx += 1;
+      const meshName = child.name && child.name.trim().length > 0 ? child.name.trim() : `Mesh_${meshIdx}`;
+      lines.push(`o ${meshName.replace(/\s+/g, "_")}`);
+
+      const uvAttr = geom.getAttribute("uv");
+      const normAttr = geom.getAttribute("normal");
+      const indexAttr = geom.getIndex();
+
+      // Deduplicate world-space vertex positions so UV/normal splits never rip faces apart in OBJ.
+      const posToObjIdx = new Map<string, number>();
+      const vertToObjPos = new Int32Array(posAttr.count);
+      let localPosCount = 0;
+
+      for (let i = 0; i < posAttr.count; i += 1) {
+        tmpPos.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)).applyMatrix4(child.matrixWorld);
+        const pk = posKey(tmpPos.x, tmpPos.y, tmpPos.z, 1e5);
+        let objIdx = posToObjIdx.get(pk);
+        if (objIdx === undefined) {
+          localPosCount += 1;
+          objIdx = vOffset + localPosCount;
+          posToObjIdx.set(pk, objIdx);
+          lines.push(`v ${tmpPos.x} ${tmpPos.y} ${tmpPos.z}`);
+        }
+        vertToObjPos[i] = objIdx;
+      }
+
+      if (uvAttr) {
+        for (let i = 0; i < uvAttr.count; i += 1) {
+          lines.push(`vt ${uvAttr.getX(i)} ${uvAttr.getY(i)}`);
+        }
+      }
+
+      if (normAttr) {
+        normalMatrixWorld.getNormalMatrix(child.matrixWorld);
+        for (let i = 0; i < normAttr.count; i += 1) {
+          tmpNorm
+            .set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i))
+            .applyMatrix3(normalMatrixWorld)
+            .normalize();
+          lines.push(`vn ${tmpNorm.x} ${tmpNorm.y} ${tmpNorm.z}`);
+        }
+      }
+
+      const triCount = indexAttr
+        ? Math.floor(indexAttr.count / 3)
+        : Math.floor(posAttr.count / 3);
+      for (let t = 0; t < triCount; t += 1) {
+        const ia = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+        const ib = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+        const ic = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+        const pa = vertToObjPos[ia] ?? 0;
+        const pb = vertToObjPos[ib] ?? 0;
+        const pc = vertToObjPos[ic] ?? 0;
+        if (pa === 0 || pb === 0 || pc === 0 || pa === pb || pb === pc || pa === pc) {
+          continue;
+        }
+        const fmt = (rawIdx: number, pIdx: number): string => {
+          if (!uvAttr && !normAttr) return `${pIdx}`;
+          const vtStr = uvAttr ? `${vtOffset + rawIdx + 1}` : "";
+          const vnStr = normAttr ? `/${vnOffset + rawIdx + 1}` : "";
+          return `${pIdx}/${vtStr}${vnStr}`;
+        };
+        lines.push(`f ${fmt(ia, pa)} ${fmt(ib, pb)} ${fmt(ic, pc)}`);
+      }
+
+      vOffset += localPosCount;
+      if (uvAttr) vtOffset += uvAttr.count;
+      if (normAttr) vnOffset += normAttr.count;
+    });
+
+    return `${lines.join("\n")}\n`;
   } finally {
     disposeObjectMaterialsAndGeoms(exportRoot);
   }

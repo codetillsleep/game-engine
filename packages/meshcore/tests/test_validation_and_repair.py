@@ -319,3 +319,29 @@ def test_stitch_t_junctions_connects_coarse_and_dense_patches() -> None:
     assert after_rep.topology.is_manifold is True
     assert after_rep.topology.degenerate_face_count == 0
     assert after_rep.topology.boundary_edge_count < before_rep.topology.boundary_edge_count
+
+
+def test_stitch_t_junctions_welds_micro_gap_boundary_corners() -> None:
+    verts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.0003, 0.0, 0.0],
+            [0.5003, 1.0, 0.0],
+            [-0.4, 0.8, 0.0],
+        ]
+    )
+    faces = np.array([[0, 1, 2], [3, 4, 5]])
+    mesh = _canonical_from_arrays(verts, faces)
+    before_rep = analyze_mesh(mesh)
+    assert before_rep.topology.boundary_edge_count == 6
+
+    repaired, entry = stitch_t_junctions(mesh)
+    assert entry.applied is True
+    assert int(entry.details["welded_seam_corners"]) == 2
+    assert repaired.vertices.shape[0] == 4
+
+    after_rep = analyze_mesh(repaired)
+    assert after_rep.topology.boundary_edge_count == 4
+    assert after_rep.topology.degenerate_face_count == 0

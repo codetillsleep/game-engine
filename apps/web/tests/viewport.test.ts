@@ -1046,4 +1046,92 @@ describe("mesh inspector and procedural shading textures", () => {
       expect(n.z).toBeGreaterThan(0.99);
     }
   });
+
+  it("detects and merges coincident duplicate vertices on UV-mapped meshes (non-indexed OBJ style)", () => {
+    const geom = new THREE.BufferGeometry();
+    // Non-indexed quad (6 vertices) with matching UVs at the 2 shared diagonal corners
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0,
+          1, 0, 0,
+          1, 1, 0,
+          0, 0, 0,
+          1, 1, 0,
+          0, 1, 0,
+        ]),
+        3,
+      ),
+    );
+    geom.setAttribute(
+      "uv",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0,
+          1, 0,
+          1, 1,
+          0, 0,
+          1, 1,
+          0, 1,
+        ]),
+        2,
+      ),
+    );
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const before = inspectThreeObject(mesh, { format: "obj", fileSizeBytes: null });
+    const dupIssue = before.issues.find((i) => i.code === "DUPLICATE_VERTICES");
+    expect(dupIssue?.count).toBe(2);
+
+    const { repairedRoot } = applyClientSideRepair(mesh, ["merge_duplicates"]);
+    const after = inspectThreeObject(repairedRoot, { format: "obj", fileSizeBytes: null });
+    expect(after.vertexCount).toBe(4);
+    expect(after.issues.map((i) => i.code)).not.toContain("DUPLICATE_VERTICES");
+  });
+
+  it("welds micro-gap open-boundary seam corners during stitch_t_junctions", () => {
+    const geom = new THREE.BufferGeometry();
+    // Two adjacent triangles sharing a seam corner 0.3mm apart on a 1m mesh
+    geom.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0.0, 0.0, 0.0,       // 0
+          1.0, 0.0, 0.0,       // 1
+          0.5, 1.0, 0.0,       // 2
+          0.0003, 0.0, 0.0,    // 3 (0.3mm from 0)
+          0.5003, 1.0, 0.0,    // 4 (0.3mm from 2)
+          -0.4, 0.8, 0.0,      // 5
+        ]),
+        3,
+      ),
+    );
+    geom.setIndex([0, 1, 2, 3, 4, 5]);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial());
+
+    const before = inspectThreeObject(mesh, { format: "glb", fileSizeBytes: null });
+    const openBefore = before.issues.find((i) => i.code === "OPEN_BOUNDARIES")?.count ?? 0;
+    expect(openBefore).toBe(6);
+
+    const { repairedRoot, changes } = applyClientSideRepair(mesh, ["stitch_t_junctions"]);
+    expect(changes.some((msg) => msg.includes("Welded"))).toBe(true);
+
+    const after = inspectThreeObject(repairedRoot, { format: "glb", fileSizeBytes: null });
+    expect(after.vertexCount).toBe(4);
+    const openAfter = after.issues.find((i) => i.code === "OPEN_BOUNDARIES")?.count ?? 0;
+    expect(openAfter).toBe(4);
+  });
+
+  it("deduplicates shared world-space vertex positions when exporting OBJ", () => {
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    const objText = exportThreeObjectToObj(cube);
+    const vLines = objText.split(/\r?\n/).filter((line) => line.startsWith("v "));
+    const fLines = objText.split(/\r?\n/).filter((line) => line.startsWith("f "));
+    // A watertight cube has 8 spatial corners even when UVs and normals split into 24 buffer verts
+    expect(vLines).toHaveLength(8);
+    expect(fLines).toHaveLength(12);
+    expect(objText).toContain("vt ");
+    expect(objText).toContain("vn ");
+  });
 });
