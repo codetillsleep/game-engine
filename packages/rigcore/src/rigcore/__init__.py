@@ -1,6 +1,80 @@
-"""Shared rigging schema, templates, validators, and retargeting maps."""
+"""Shared rigging schema, templates, retargeting maps, and ground-truth canonicalizer."""
+
+from rigcore.canonicalize import (
+    BatchCanonicalizationReport,
+    CanonicalizationResult,
+    RejectionCode,
+    SourceRig,
+    canonicalize_ground_truth_rig,
+    canonicalize_rig_batch,
+)
+from rigcore.retarget import (
+    BLENDER_RIGIFY_MAP,
+    MIXAMO_MAP,
+    RETARGET_TABLES,
+    UNITY_HUMANOID_MAP,
+    UNREAL_MANNEQUIN_MAP,
+    RetargetTarget,
+    canonical_to_target,
+    target_to_canonical,
+    validate_retarget_maps,
+)
+from rigcore.schema import (
+    SCHEMA_VERSION,
+    BoneRecord,
+    Rig,
+    RigProvenance,
+    SkinBindingRef,
+    SparseSkinWeights,
+    TemplateName,
+    compute_rig_sha256,
+    load_rig_json,
+    save_rig_json,
+)
+from rigcore.templates import (
+    H_CORE_TEMPLATE,
+    H_FULL_TEMPLATE,
+    BoneTemplateSpec,
+    RigTemplate,
+    SideType,
+    canonical_mirror_name,
+    get_template,
+)
 
 __version__ = "0.1.0"
-SCHEMA_VERSION = "0.1.0"
 
-__all__ = ["SCHEMA_VERSION", "__version__"]
+__all__ = [
+    "BLENDER_RIGIFY_MAP",
+    "H_CORE_TEMPLATE",
+    "H_FULL_TEMPLATE",
+    "MIXAMO_MAP",
+    "RETARGET_TABLES",
+    "SCHEMA_VERSION",
+    "UNITY_HUMANOID_MAP",
+    "UNREAL_MANNEQUIN_MAP",
+    "BatchCanonicalizationReport",
+    "BoneRecord",
+    "BoneTemplateSpec",
+    "CanonicalizationResult",
+    "RejectionCode",
+    "RetargetTarget",
+    "Rig",
+    "RigProvenance",
+    "RigTemplate",
+    "SideType",
+    "SkinBindingRef",
+    "SourceRig",
+    "SparseSkinWeights",
+    "TemplateName",
+    "__version__",
+    "canonical_mirror_name",
+    "canonical_to_target",
+    "canonicalize_ground_truth_rig",
+    "canonicalize_rig_batch",
+    "compute_rig_sha256",
+    "get_template",
+    "load_rig_json",
+    "save_rig_json",
+    "target_to_canonical",
+    "validate_retarget_maps",
+]

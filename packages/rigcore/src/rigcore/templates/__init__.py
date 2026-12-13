@@ -1,4 +1,21 @@
-"""Humanoid skeleton templates (H-Core, H-Full).
+"""Canonical humanoid skeleton templates."""
 
-TODO(P3-01): Define canonical skeleton templates and hierarchy rules.
-"""
+from rigcore.templates.humanoid import (
+    H_CORE_TEMPLATE,
+    H_FULL_TEMPLATE,
+    BoneTemplateSpec,
+    RigTemplate,
+    SideType,
+    canonical_mirror_name,
+    get_template,
+)
+
+__all__ = [
+    "H_CORE_TEMPLATE",
+    "H_FULL_TEMPLATE",
+    "BoneTemplateSpec",
+    "RigTemplate",
+    "SideType",
+    "canonical_mirror_name",
+    "get_template",
+]

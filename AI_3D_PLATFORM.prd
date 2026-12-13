@@ -239,8 +239,8 @@ Pipeline: ingest -> validate/repair -> classify+pose -> landmarks -> joints -> s
 Fallback: low model confidence => classical path (landmark-fitted template + Blender heat-diffusion weights), flag low-confidence, prompt correction.
 
 ### M1 Spec + ground truth
-- [ ] P3-01 Define H-Core / H-Full, naming, Unity Humanoid + Rigify maps (packages/rigcore)
-- [ ] P3-02 Canonicalize ground-truth rigs onto templates; reject unmappable assets
+- [x] P3-01 Define H-Core / H-Full, naming, Unity Humanoid + Rigify maps (packages/rigcore)
+- [x] P3-02 Canonicalize ground-truth rigs onto templates; reject unmappable assets
 ### M2 Classical baseline end to end (SHIPS AS FALLBACK)
 - [ ] P3-03 Landmark-fitted template joints
 - [ ] P3-04 Blender heat-diffusion weights (headless worker, pinned Blender)
