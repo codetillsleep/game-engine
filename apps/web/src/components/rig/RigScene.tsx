@@ -43,6 +43,35 @@ interface RigSceneProps {
   onDragJointCommit: (pos: Vec3) => void;
 }
 
+function createOctahedralBoneGeometry(): THREE.BufferGeometry {
+  // Unit bone aligned along +Y from head (0,0,0) to tail (0,1,0) with diamond collar at y=0.18
+  const collarY = 0.18;
+  const r = 1.0;
+  const vertices = new Float32Array([
+    0, 0, 0,       // 0: head
+    0, 1, 0,       // 1: tail
+    r, collarY, 0, // 2: +X
+    0, collarY, r, // 3: +Z
+    -r, collarY, 0,// 4: -X
+    0, collarY, -r,// 5: -Z
+  ]);
+  const indices = [
+    0, 3, 2,
+    0, 4, 3,
+    0, 5, 4,
+    0, 2, 5,
+    1, 2, 3,
+    1, 3, 4,
+    1, 4, 5,
+    1, 5, 2,
+  ];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(vertices, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function createVisualCloneWithVertexColors(src: THREE.Object3D): THREE.Object3D {
   const clone = cloneThreeObject(src);
   clone.traverse((child) => {
@@ -90,8 +119,18 @@ export function RigScene({
 }: RigSceneProps) {
   const { camera } = useThree();
   const orbitRef = useRef<ComponentRef<typeof OrbitControls>>(null);
-  const gizmoProxyRef = useRef<THREE.Group>(null);
+  const [gizmoProxy, setGizmoProxy] = useState<THREE.Group | null>(null);
   const [draggingGizmo, setDraggingGizmo] = useState(false);
+
+  const boneGeometry = useMemo(() => createOctahedralBoneGeometry(), []);
+  const boneEdgesGeometry = useMemo(() => new THREE.EdgesGeometry(boneGeometry), [boneGeometry]);
+
+  useEffect(() => {
+    return () => {
+      boneEdgesGeometry.dispose();
+      boneGeometry.dispose();
+    };
+  }, [boneEdgesGeometry, boneGeometry]);
 
   const displayObject = useMemo(
     () => createVisualCloneWithVertexColors(sourceObject),
@@ -194,23 +233,24 @@ export function RigScene({
 
   // Keep gizmo proxy synced with selected endpoint when not dragging
   useEffect(() => {
-    if (!gizmoProxyRef.current || !selectedBone || draggingGizmo) return;
+    if (!gizmoProxy || !selectedBone || draggingGizmo) return;
     const pt = selectedEndpoint === "head" ? selectedBone.head : selectedBone.tail;
-    gizmoProxyRef.current.position.set(pt[0], pt[1], pt[2]);
-  }, [selectedBone, selectedEndpoint, draggingGizmo]);
+    gizmoProxy.position.set(pt[0], pt[1], pt[2]);
+  }, [gizmoProxy, selectedBone, selectedEndpoint, draggingGizmo]);
 
   const isRestPose = Object.values(poseRotations).every(
     (r) => Math.abs(r[0]) + Math.abs(r[1]) + Math.abs(r[2]) < 1e-4,
   );
-  const jointRadius = Math.max(cachedMesh.bboxDiag * 0.014, 0.016);
+  const jointRadius = Math.min(Math.max(cachedMesh.bboxDiag * 0.0075, 0.008), 0.015);
 
   return (
     <>
       <color attach="background" args={["#1f1f22"]} />
       <PerspectiveCamera makeDefault fov={42} near={0.02} far={200} />
-      <ambientLight intensity={0.65} />
-      <directionalLight position={[4, 7, 5]} intensity={1.1} />
-      <directionalLight position={[-4, 3, -4]} intensity={0.45} />
+      <hemisphereLight args={["#eef2ff", "#1e1e26", 0.5]} />
+      <ambientLight intensity={0.45} />
+      <directionalLight position={[4, 7, 5]} intensity={1.05} />
+      <directionalLight position={[-4, 3, -4]} intensity={0.4} />
 
       <OrbitControls
         ref={orbitRef}
@@ -246,9 +286,9 @@ export function RigScene({
 
             const vH = new THREE.Vector3(h[0], h[1], h[2]);
             const vT = new THREE.Vector3(t[0], t[1], t[2]);
-            const mid = new THREE.Vector3().addVectors(vH, vT).multiplyScalar(0.5);
             const dir = new THREE.Vector3().subVectors(vT, vH);
             const len = Math.max(dir.length(), 0.005);
+            const thickness = Math.min(Math.max(len * 0.11, 0.008), 0.024);
             const q = new THREE.Quaternion().setFromUnitVectors(
               new THREE.Vector3(0, 1, 0),
               dir.clone().normalize(),
@@ -257,7 +297,7 @@ export function RigScene({
             const boneColor = isSelected
               ? "#38bdf8"
               : isLowConf
-                ? "#ef4444"
+                ? "#f43f5e"
                 : confidenceOverlay
                   ? "#22c55e"
                   : "#f59e0b";
@@ -271,13 +311,13 @@ export function RigScene({
                     onSelectBone(bone.name);
                   }}
                 >
-                  <sphereGeometry args={[isSelected ? jointRadius * 1.4 : jointRadius, 14, 14]} />
+                  <sphereGeometry args={[isSelected ? jointRadius * 1.45 : jointRadius, 12, 12]} />
                   <meshBasicMaterial color={boneColor} depthTest={false} transparent opacity={0.95} />
                 </mesh>
 
                 {isLowConf && (
                   <mesh position={h}>
-                    <sphereGeometry args={[jointRadius * 2.1, 14, 14]} />
+                    <sphereGeometry args={[jointRadius * 2.2, 12, 12]} />
                     <meshBasicMaterial
                       color="#ef4444"
                       depthTest={false}
@@ -287,44 +327,53 @@ export function RigScene({
                   </mesh>
                 )}
 
-                <mesh
-                  position={[mid.x, mid.y, mid.z]}
+                <group
+                  position={h}
                   quaternion={q}
+                  scale={[thickness, len, thickness]}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectBone(bone.name);
                   }}
                 >
-                  <coneGeometry args={[jointRadius * 0.72, len, 8]} />
-                  <meshBasicMaterial
-                    color={isSelected ? "#7dd3fc" : isLowConf ? "#f87171" : "#cbd5e1"}
-                    depthTest={false}
-                    transparent
-                    opacity={isSelected ? 0.92 : 0.68}
-                  />
-                </mesh>
+                  <mesh geometry={boneGeometry}>
+                    <meshBasicMaterial
+                      color={isSelected ? "#38bdf8" : isLowConf ? "#f87171" : "#94a3b8"}
+                      depthTest={false}
+                      transparent
+                      opacity={isSelected ? 0.58 : 0.36}
+                    />
+                  </mesh>
+                  <lineSegments geometry={boneEdgesGeometry}>
+                    <lineBasicMaterial
+                      color={isSelected ? "#e0f2fe" : isLowConf ? "#fda4af" : "#cbd5e1"}
+                      depthTest={false}
+                      transparent
+                      opacity={isSelected ? 0.95 : 0.72}
+                    />
+                  </lineSegments>
+                </group>
               </group>
             );
           })}
         </group>
       )}
 
-      <group ref={gizmoProxyRef} />
-      {mode === "edit" && isRestPose && selectedBone && gizmoProxyRef.current && (
+      <group ref={setGizmoProxy} />
+      {mode === "edit" && isRestPose && selectedBone && gizmoProxy && (
         <TransformControls
-          object={gizmoProxyRef.current}
+          object={gizmoProxy}
           mode="translate"
-          size={0.55}
+          space="world"
+          size={0.45}
           onMouseDown={() => setDraggingGizmo(true)}
           onObjectChange={() => {
-            if (!gizmoProxyRef.current) return;
-            const p = gizmoProxyRef.current.position;
+            const p = gizmoProxy.position;
             onDragJointPreview([p.x, p.y, p.z]);
           }}
           onMouseUp={() => {
             setDraggingGizmo(false);
-            if (!gizmoProxyRef.current) return;
-            const p = gizmoProxyRef.current.position;
+            const p = gizmoProxy.position;
             onDragJointCommit([p.x, p.y, p.z]);
           }}
         />

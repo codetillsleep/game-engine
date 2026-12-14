@@ -24,13 +24,23 @@ import {
 import { createDefaultDemoHumanoidGroup } from "../src/lib/viewport";
 
 describe("rigEditor P3-21..P3-26 engine", () => {
-  it("fits 24 H-Core bones and resolves normalized <=4-influence weights from cache", () => {
+  it("fits 24 H-Core bones to actual mesh limbs/spine and resolves normalized weights from cache", () => {
     const group = createDefaultDemoHumanoidGroup();
     const rig = fitInitialHCoreRig(group);
     expect(rig.template).toBe("H-Core");
     expect(rig.bones).toHaveLength(24);
     expect(rig.bones[0]?.name).toBe("hips");
     expect(rig.bones[0]?.parent).toBeNull();
+
+    // Verify geometry-aware fitting traces sloped arms and keeps toes above floor (minY=0)
+    const uaL = rig.bones.find((b) => b.name === "upper_arm_L");
+    const elbowL = rig.bones.find((b) => b.name === "lower_arm_L");
+    const handL = rig.bones.find((b) => b.name === "hand_L");
+    const toeL = rig.bones.find((b) => b.name === "toe_L");
+    expect(elbowL?.head[1] ?? 0).toBeGreaterThan(1.34);
+    expect(elbowL?.head[1] ?? 0).toBeLessThan(1.42);
+    expect(handL?.head[1] ?? 9).toBeLessThan(uaL?.head[1] ?? 0);
+    expect(toeL?.tail[1] ?? -1).toBeGreaterThan(0);
 
     const cached = buildCachedRigMesh(group);
     expect(cached.vertexCount).toBeGreaterThan(50);

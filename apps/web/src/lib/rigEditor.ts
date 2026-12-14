@@ -179,10 +179,84 @@ export function cloneEditorWeights(w: EditorSkinWeights): EditorSkinWeights {
   };
 }
 
-export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
+interface VertexCloudStats {
+  pts: Float32Array;
+  count: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function sampleWorldVertices(rootObject: THREE.Object3D, maxSamples = 12000): VertexCloudStats | null {
   rootObject.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(rootObject);
-  if (box.isEmpty()) {
+  const meshes: Array<{ pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute; mat: THREE.Matrix4 }> = [];
+  let totalVerts = 0;
+
+  rootObject.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.geometry) {
+      const posAttr = child.geometry.getAttribute("position");
+      if (posAttr && posAttr.count > 0) {
+        meshes.push({ pos: posAttr, mat: child.matrixWorld });
+        totalVerts += posAttr.count;
+      }
+    }
+  });
+
+  if (totalVerts === 0) return null;
+  const stride = Math.max(1, Math.floor(totalVerts / maxSamples));
+  const estCount = Math.ceil(totalVerts / stride) + meshes.length;
+  const pts = new Float32Array(estCount * 3);
+  const v = new THREE.Vector3();
+
+  let writeIdx = 0;
+  let globalIdx = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (const item of meshes) {
+    for (let i = 0; i < item.pos.count; i += 1) {
+      if (globalIdx % stride === 0) {
+        v.fromBufferAttribute(item.pos, i).applyMatrix4(item.mat);
+        if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+          pts[writeIdx * 3] = v.x;
+          pts[writeIdx * 3 + 1] = v.y;
+          pts[writeIdx * 3 + 2] = v.z;
+          writeIdx += 1;
+          if (v.x < minX) minX = v.x;
+          if (v.x > maxX) maxX = v.x;
+          if (v.y < minY) minY = v.y;
+          if (v.y > maxY) maxY = v.y;
+          if (v.z < minZ) minZ = v.z;
+          if (v.z > maxZ) maxZ = v.z;
+        }
+      }
+      globalIdx += 1;
+    }
+  }
+
+  if (writeIdx === 0 || !Number.isFinite(minY)) return null;
+  return {
+    pts: pts.subarray(0, writeIdx * 3),
+    count: writeIdx,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    minZ,
+    maxZ,
+  };
+}
+
+export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
+  const cloud = sampleWorldVertices(rootObject);
+  if (!cloud) {
     return {
       template: "H-Core",
       bones: HCORE_BONE_SPECS.map((s) => ({
@@ -200,36 +274,302 @@ export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
     };
   }
 
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
+  const { pts, count, minX, maxX, minY, maxY, minZ, maxZ } = cloud;
+  const h = Math.max(maxY - minY, 0.2);
+  const rawCx = 0.5 * (minX + maxX);
+  const rawCz = 0.5 * (minZ + maxZ);
 
-  const scaleY = Math.max(size.y, 0.2) / 1.72;
-  const scaleX = Math.max(size.x, 0.2) / 1.60;
-  const scaleZ = Math.max(size.z, 0.12) / 0.26;
-  const minY = box.min.y;
+  const sampleBand = (
+    yLo: number,
+    yHi: number,
+    xFilter: (x: number) => boolean,
+  ): { count: number; mx: number; my: number; mz: number; minZ: number; maxZ: number; maxAbsDx: number } => {
+    let n = 0;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    let bandMinZ = Infinity;
+    let bandMaxZ = -Infinity;
+    let maxDx = 0;
+    for (let i = 0; i < count; i += 1) {
+      const x = pts[i * 3] ?? 0;
+      const y = pts[i * 3 + 1] ?? 0;
+      const z = pts[i * 3 + 2] ?? 0;
+      if (y >= yLo && y <= yHi && xFilter(x)) {
+        n += 1;
+        sx += x;
+        sy += y;
+        sz += z;
+        if (z < bandMinZ) bandMinZ = z;
+        if (z > bandMaxZ) bandMaxZ = z;
+        const dx = Math.abs(x - rawCx);
+        if (dx > maxDx) maxDx = dx;
+      }
+    }
+    return {
+      count: n,
+      mx: n > 0 ? sx / n : rawCx,
+      my: n > 0 ? sy / n : 0.5 * (yLo + yHi),
+      mz: n > 0 ? sz / n : rawCz,
+      minZ: n > 0 ? bandMinZ : rawCz - 0.05 * h,
+      maxZ: n > 0 ? bandMaxZ : rawCz + 0.05 * h,
+      maxAbsDx: maxDx,
+    };
+  };
 
-  const mapPt = (pt: Vec3): Vec3 => [
-    center.x + pt[0] * scaleX,
-    minY + pt[1] * scaleY,
-    center.z + pt[2] * scaleZ,
-  ];
+  // Core torso axis & width estimate
+  const torsoCore = sampleBand(
+    minY + 0.52 * h,
+    minY + 0.80 * h,
+    (x) => Math.abs(x - rawCx) <= 0.20 * h,
+  );
+  const cx = torsoCore.count > 0 ? torsoCore.mx : rawCx;
+  const cz = torsoCore.count > 0 ? torsoCore.mz : rawCz;
+
+  const midTorso = sampleBand(
+    minY + 0.56 * h,
+    minY + 0.76 * h,
+    (x) => Math.abs(x - cx) <= 0.18 * h,
+  );
+  let torsoHalfW = midTorso.count > 0 ? midTorso.maxAbsDx : 0.11 * h;
+  torsoHalfW = Math.min(Math.max(torsoHalfW, 0.07 * h), 0.16 * h);
+
+  const coreAt = (yFrac: number): Vec3 => {
+    const yc = minY + yFrac * h;
+    const band = sampleBand(
+      yc - 0.035 * h,
+      yc + 0.035 * h,
+      (x) => Math.abs(x - cx) <= torsoHalfW * 0.9,
+    );
+    return [band.count > 0 ? band.mx : cx, yc, band.count > 0 ? band.mz : cz];
+  };
+
+  const pelvisPt = coreAt(0.53);
+  const spineTailPt = coreAt(0.61);
+  const chestTailPt = coreAt(0.70);
+  const upperChestTailPt = coreAt(0.80);
+  const neckTailPt = coreAt(0.855);
+  const chinY = minY + 0.885 * h;
+  const headTopY = maxY - 0.02 * h;
+  const headBand = sampleBand(
+    minY + 0.88 * h,
+    maxY,
+    (x) => Math.abs(x - cx) <= Math.max(0.11 * h, torsoHalfW * 0.75),
+  );
+  const headCx = headBand.count > 0 ? headBand.mx : cx;
+  const headCz = headBand.count > 0 ? headBand.mz : cz;
+  const headTipPt: Vec3 = [headCx, Math.max(headTopY, neckTailPt[1] + 0.06 * h), headCz];
+  const eyeY = neckTailPt[1] + 0.52 * (headTipPt[1] - neckTailPt[1]);
+  const eyeDepth = Math.max(headBand.maxZ - headCz, 0.04 * h);
+  const eyeHeadZ = headCz + 0.42 * eyeDepth;
+  const eyeTailZ = headCz + 0.76 * eyeDepth;
+  const eyeOffsetX = Math.min(0.024 * h, eyeDepth * 0.35);
+
+  // Trace each arm's actual radial centerline (+X for L, -X for R) across T-pose or A-pose
+  const traceArm = (
+    sign: 1 | -1,
+  ): { shoulderOut: Vec3; elbow: Vec3; wrist: Vec3; handTip: Vec3; valid: boolean } => {
+    const rInnerThreshold = torsoHalfW * 0.96;
+    const rOuterThreshold = torsoHalfW * 1.08;
+    const armIndices: number[] = [];
+    let rMin = Infinity;
+    let rMax = -Infinity;
+    for (let i = 0; i < count; i += 1) {
+      const x = pts[i * 3] ?? 0;
+      const y = pts[i * 3 + 1] ?? 0;
+      const dx = (x - cx) * sign;
+      const inArmBand =
+        dx > rOuterThreshold
+          ? y >= minY + 0.30 * h && y <= minY + 0.92 * h
+          : dx > rInnerThreshold && y >= minY + 0.72 * h && y <= neckTailPt[1] + 0.04 * h;
+      if (inArmBand) {
+        armIndices.push(i);
+        if (dx < rMin) rMin = dx;
+        if (dx > rMax) rMax = dx;
+      }
+    }
+
+    const rSpan = rMax - rMin;
+    if (armIndices.length < 4 || rSpan < 0.08 * h) {
+      const sy = upperChestTailPt[1] - 0.015 * h;
+      const r0 = torsoHalfW * 0.95;
+      const rEnd = Math.max(r0 + 0.32 * h, 0.40 * h);
+      return {
+        shoulderOut: [cx + sign * r0, sy, cz],
+        elbow: [cx + sign * (r0 + 0.42 * (rEnd - r0)), sy, cz],
+        wrist: [cx + sign * (r0 + 0.80 * (rEnd - r0)), sy, cz],
+        handTip: [cx + sign * rEnd, sy, cz],
+        valid: false,
+      };
+    }
+
+    const sampleEndBand = (uLo: number, uHi: number, fallbackY: number): Vec3 => {
+      const rLo = rMin + uLo * rSpan;
+      const rHi = rMin + uHi * rSpan;
+      let n = 0;
+      let sr = 0;
+      let sy = 0;
+      let sz = 0;
+      for (const idx of armIndices) {
+        const vx = pts[idx * 3] ?? 0;
+        const vy = pts[idx * 3 + 1] ?? 0;
+        const vz = pts[idx * 3 + 2] ?? 0;
+        const r = (vx - cx) * sign;
+        if (r >= rLo && r <= rHi) {
+          n += 1;
+          sr += r;
+          sy += vy;
+          sz += vz;
+        }
+      }
+      if (n === 0) {
+        return [cx + sign * (0.5 * (rLo + rHi)), fallbackY, cz];
+      }
+      return [cx + sign * (sr / n), sy / n, sz / n];
+    };
+
+    const innerCap = sampleEndBand(0.0, 0.14, upperChestTailPt[1] - 0.015 * h);
+    const outerCap = sampleEndBand(0.86, 1.0, upperChestTailPt[1] - 0.015 * h);
+    const r0 = (innerCap[0] - cx) * sign;
+    const r1 = Math.max((outerCap[0] - cx) * sign, r0 + 0.05 * h);
+
+    const sampleArmAtU = (u: number): Vec3 => {
+      const targetR = rMin + u * rSpan;
+      const interpT = Math.min(1, Math.max(0, (targetR - r0) / (r1 - r0)));
+      const lerpY = innerCap[1] + interpT * (outerCap[1] - innerCap[1]);
+      const lerpZ = innerCap[2] + interpT * (outerCap[2] - innerCap[2]);
+
+      const halfBand = Math.max(0.10 * rSpan, 0.02 * h);
+      let n = 0;
+      let sy = 0;
+      let sz = 0;
+      for (const idx of armIndices) {
+        const vx = pts[idx * 3] ?? 0;
+        const vy = pts[idx * 3 + 1] ?? 0;
+        const vz = pts[idx * 3 + 2] ?? 0;
+        const r = (vx - cx) * sign;
+        if (Math.abs(r - targetR) <= halfBand) {
+          n += 1;
+          sy += vy;
+          sz += vz;
+        }
+      }
+      // Require >= 4 samples so low-poly unsegmented cylinder tubes follow cap-to-cap centerline
+      if (n >= 4 && u > 0.12 && u < 0.88) {
+        return [cx + sign * targetR, sy / n, sz / n];
+      }
+      return [cx + sign * targetR, lerpY, lerpZ];
+    };
+
+    return {
+      shoulderOut: [cx + sign * rMin, innerCap[1], innerCap[2]],
+      elbow: sampleArmAtU(0.45),
+      wrist: sampleArmAtU(0.82),
+      handTip: [cx + sign * rMax, outerCap[1], outerCap[2]],
+      valid: true,
+    };
+  };
+
+  let armL = traceArm(1);
+  let armR = traceArm(-1);
+  if (armL.valid && armR.valid) {
+    const blendArmPt = (a: Vec3, b: Vec3, sign: 1 | -1): Vec3 => {
+      const symY = Math.abs(a[1] - b[1]) <= 0.06 * h ? 0.5 * (a[1] + b[1]) : (sign === 1 ? a[1] : b[1]);
+      const symZ = Math.abs(a[2] - b[2]) <= 0.06 * h ? 0.5 * (a[2] + b[2]) : (sign === 1 ? a[2] : b[2]);
+      const rAvg = 0.5 * (Math.abs(a[0] - cx) + Math.abs(b[0] - cx));
+      return [cx + sign * rAvg, symY, symZ];
+    };
+    const nextL = {
+      ...armL,
+      shoulderOut: blendArmPt(armL.shoulderOut, armR.shoulderOut, 1),
+      elbow: blendArmPt(armL.elbow, armR.elbow, 1),
+      wrist: blendArmPt(armL.wrist, armR.wrist, 1),
+      handTip: blendArmPt(armL.handTip, armR.handTip, 1),
+    };
+    const nextR = {
+      ...armR,
+      shoulderOut: blendArmPt(armL.shoulderOut, armR.shoulderOut, -1),
+      elbow: blendArmPt(armL.elbow, armR.elbow, -1),
+      wrist: blendArmPt(armL.wrist, armR.wrist, -1),
+      handTip: blendArmPt(armL.handTip, armR.handTip, -1),
+    };
+    armL = nextL;
+    armR = nextR;
+  }
+
+  const shoulderInL: Vec3 = [cx + torsoHalfW * 0.30, armL.shoulderOut[1] - 0.01 * h, cz];
+  const shoulderInR: Vec3 = [cx - torsoHalfW * 0.30, armR.shoulderOut[1] - 0.01 * h, cz];
+
+  // Legs & feet constrained cleanly inside leg/foot volume and above minY
+  const sampleLegSide = (sign: 1 | -1) => {
+    const legFilter = (x: number) => (sign === 1 ? x > cx + 0.008 * h : x < cx - 0.008 * h);
+    const thigh = sampleBand(minY + 0.42 * h, minY + 0.52 * h, legFilter);
+    const knee = sampleBand(minY + 0.22 * h, minY + 0.31 * h, legFilter);
+    const ankle = sampleBand(minY + 0.04 * h, minY + 0.11 * h, legFilter);
+    const foot = sampleBand(minY, minY + 0.06 * h, legFilter);
+    const hipX = thigh.count > 0 ? thigh.mx : cx + sign * 0.065 * h;
+    const kneeX = knee.count > 0 ? knee.mx : hipX;
+    const ankleX = ankle.count > 0 ? ankle.mx : hipX;
+    const legZ = ankle.count > 0 ? ankle.mz : cz;
+    const footFront = foot.count > 0 ? foot.maxZ : legZ + 0.06 * h;
+    const footReach = Math.max(0.025 * h, Math.min(footFront - legZ, 0.12 * h));
+    return { hipX, kneeX, ankleX, hipZ: thigh.count > 0 ? thigh.mz : cz, legZ, footReach };
+  };
+
+  const legL = sampleLegSide(1);
+  const legR = sampleLegSide(-1);
+  const avgHipOffset = 0.5 * (Math.abs(legL.hipX - cx) + Math.abs(legR.hipX - cx));
+  const avgAnkleOffset = 0.5 * (Math.abs(legL.ankleX - cx) + Math.abs(legR.ankleX - cx));
+  const avgFootReach = 0.5 * (legL.footReach + legR.footReach);
+
+  const ankleY = minY + 0.055 * h;
+  const footY = minY + 0.022 * h;
+  const toeY = minY + 0.014 * h;
+
+  const segments: Record<string, { head: Vec3; tail: Vec3 }> = {
+    hips: { head: pelvisPt, tail: spineTailPt },
+    spine: { head: spineTailPt, tail: chestTailPt },
+    chest: { head: chestTailPt, tail: upperChestTailPt },
+    upper_chest: { head: upperChestTailPt, tail: neckTailPt },
+    neck: { head: neckTailPt, tail: [headCx, chinY, headCz] },
+    head: { head: [headCx, chinY, headCz], tail: headTipPt },
+    eye_L: { head: [headCx + eyeOffsetX, eyeY, eyeHeadZ], tail: [headCx + eyeOffsetX, eyeY, eyeTailZ] },
+    eye_R: { head: [headCx - eyeOffsetX, eyeY, eyeHeadZ], tail: [headCx - eyeOffsetX, eyeY, eyeTailZ] },
+    shoulder_L: { head: shoulderInL, tail: armL.shoulderOut },
+    shoulder_R: { head: shoulderInR, tail: armR.shoulderOut },
+    upper_arm_L: { head: armL.shoulderOut, tail: armL.elbow },
+    upper_arm_R: { head: armR.shoulderOut, tail: armR.elbow },
+    lower_arm_L: { head: armL.elbow, tail: armL.wrist },
+    lower_arm_R: { head: armR.elbow, tail: armR.wrist },
+    hand_L: { head: armL.wrist, tail: armL.handTip },
+    hand_R: { head: armR.wrist, tail: armR.handTip },
+    upper_leg_L: { head: [cx + avgHipOffset, pelvisPt[1] - 0.015 * h, legL.hipZ], tail: [cx + avgHipOffset, minY + 0.275 * h, cz] },
+    upper_leg_R: { head: [cx - avgHipOffset, pelvisPt[1] - 0.015 * h, legR.hipZ], tail: [cx - avgHipOffset, minY + 0.275 * h, cz] },
+    lower_leg_L: { head: [cx + avgHipOffset, minY + 0.275 * h, cz], tail: [cx + avgAnkleOffset, ankleY, legL.legZ] },
+    lower_leg_R: { head: [cx - avgHipOffset, minY + 0.275 * h, cz], tail: [cx - avgAnkleOffset, ankleY, legR.legZ] },
+    foot_L: { head: [cx + avgAnkleOffset, ankleY, legL.legZ], tail: [cx + avgAnkleOffset, footY, legL.legZ + 0.58 * avgFootReach] },
+    foot_R: { head: [cx - avgAnkleOffset, ankleY, legR.legZ], tail: [cx - avgAnkleOffset, footY, legR.legZ + 0.58 * avgFootReach] },
+    toe_L: { head: [cx + avgAnkleOffset, footY, legL.legZ + 0.58 * avgFootReach], tail: [cx + avgAnkleOffset, toeY, legL.legZ + 0.92 * avgFootReach] },
+    toe_R: { head: [cx - avgAnkleOffset, footY, legR.legZ + 0.58 * avgFootReach], tail: [cx - avgAnkleOffset, toeY, legR.legZ + 0.92 * avgFootReach] },
+  };
 
   return {
     template: "H-Core",
-    bones: HCORE_BONE_SPECS.map((s) => ({
-      id: s.id,
-      name: s.name,
-      displayName: s.name,
-      parent: s.parent,
-      side: s.side,
-      region: s.region,
-      head: mapPt(s.defaultHead),
-      tail: mapPt(s.defaultTail),
-      rollDeg: 0,
-      confidence: s.defaultConfidence,
-    })),
+    bones: HCORE_BONE_SPECS.map((s) => {
+      const seg = segments[s.name];
+      return {
+        id: s.id,
+        name: s.name,
+        displayName: s.name,
+        parent: s.parent,
+        side: s.side,
+        region: s.region,
+        head: seg ? [...seg.head] : [...s.defaultHead],
+        tail: seg ? [...seg.tail] : [...s.defaultTail],
+        rollDeg: 0,
+        confidence: s.defaultConfidence,
+      };
+    }),
   };
 }
 
