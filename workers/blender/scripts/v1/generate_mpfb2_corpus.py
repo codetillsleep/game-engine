@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-POSE_MODES: tuple[str, ...] = ("t_pose", "a_pose_mild", "a_pose_wide", "relaxed")
+POSE_MODES: tuple[str, ...] = ("a_pose_native", "t_pose", "a_pose_wide", "relaxed")
 APPROVED_DATASET = "MakeHuman / MPFB2 Generated Characters"
 APPROVED_LICENSE = "CC0-1.0"
 APPROVED_LICENSE_URL = "https://creativecommons.org/publicdomain/zero/1.0/"
@@ -47,51 +47,51 @@ def sample_rest_pose_angles(
     pose_name: str,
     rng: random.Random,
 ) -> dict[str, tuple[float, float, float]]:
-    """Sample subtle bilateral rest-pose joint rotations (degrees, XYZ) per limb role."""
+    """Sample armature-space XYZ deltas (degrees) relative to MPFB2's ~45-deg native A-pose."""
     jitter_a = rng.uniform(-3.0, 3.0)
     jitter_b = rng.uniform(-2.0, 2.0)
 
-    if pose_name == "t_pose":
+    if pose_name == "a_pose_native":
         return {
-            "upper_arm_l": (0.0, 0.0, jitter_a),
-            "upper_arm_r": (0.0, 0.0, -jitter_a),
+            "upper_arm_l": (0.0, jitter_a, 0.0),
+            "upper_arm_r": (0.0, -jitter_a, 0.0),
             "lower_arm_l": (0.0, 0.0, 0.0),
             "lower_arm_r": (0.0, 0.0, 0.0),
             "upper_leg_l": (0.0, 0.0, 0.0),
             "upper_leg_r": (0.0, 0.0, 0.0),
         }
-    if pose_name == "a_pose_mild":
-        drop = 28.0 + jitter_a
-        leg_out = 4.0 + jitter_b
+    if pose_name == "t_pose":
+        # MPFB2 starts ~45 deg down: negative Y tilts +X left arm up toward +Z, +Y tilts -X up.
+        raise_arm = rng.uniform(38.0, 44.0)
+        leg_in = rng.uniform(-2.0, 2.0)
         return {
-            "upper_arm_l": (0.0, 0.0, -drop),
-            "upper_arm_r": (0.0, 0.0, drop),
-            "lower_arm_l": (0.0, 5.0 + jitter_b, 0.0),
-            "lower_arm_r": (0.0, -(5.0 + jitter_b), 0.0),
-            "upper_leg_l": (0.0, 0.0, leg_out),
-            "upper_leg_r": (0.0, 0.0, -leg_out),
+            "upper_arm_l": (0.0, -raise_arm, 0.0),
+            "upper_arm_r": (0.0, raise_arm, 0.0),
+            "lower_arm_l": (0.0, -3.0 + jitter_b, 0.0),
+            "lower_arm_r": (0.0, 3.0 - jitter_b, 0.0),
+            "upper_leg_l": (0.0, leg_in, 0.0),
+            "upper_leg_r": (0.0, -leg_in, 0.0),
         }
     if pose_name == "a_pose_wide":
-        drop = 45.0 + jitter_a
-        leg_out = 7.0 + jitter_b
+        raise_arm = rng.uniform(16.0, 22.0)
+        leg_out = 3.0 + jitter_b
         return {
-            "upper_arm_l": (0.0, 0.0, -drop),
-            "upper_arm_r": (0.0, 0.0, drop),
-            "lower_arm_l": (0.0, 8.0 + jitter_b, -4.0),
-            "lower_arm_r": (0.0, -(8.0 + jitter_b), 4.0),
-            "upper_leg_l": (0.0, 0.0, leg_out),
-            "upper_leg_r": (0.0, 0.0, -leg_out),
+            "upper_arm_l": (0.0, -raise_arm, 0.0),
+            "upper_arm_r": (0.0, raise_arm, 0.0),
+            "lower_arm_l": (0.0, -2.0 + jitter_b, 0.0),
+            "lower_arm_r": (0.0, 2.0 - jitter_b, 0.0),
+            "upper_leg_l": (0.0, -leg_out, 0.0),
+            "upper_leg_r": (0.0, leg_out, 0.0),
         }
-    # relaxed
-    drop = 58.0 + jitter_a
-    leg_out = 3.0 + jitter_b
+    # relaxed: ~60-65 deg down without clipping into hips
+    drop_arm = rng.uniform(14.0, 20.0)
     return {
-        "upper_arm_l": (4.0, 0.0, -drop),
-        "upper_arm_r": (4.0, 0.0, drop),
-        "lower_arm_l": (0.0, 12.0 + jitter_b, -6.0),
-        "lower_arm_r": (0.0, -(12.0 + jitter_b), 6.0),
-        "upper_leg_l": (0.0, 0.0, leg_out),
-        "upper_leg_r": (0.0, 0.0, -leg_out),
+        "upper_arm_l": (4.0, drop_arm, 0.0),
+        "upper_arm_r": (4.0, -drop_arm, 0.0),
+        "lower_arm_l": (-4.0, 4.0 + jitter_b, 0.0),
+        "lower_arm_r": (-4.0, -(4.0 + jitter_b), 0.0),
+        "upper_leg_l": (0.0, 1.5 + jitter_b, 0.0),
+        "upper_leg_r": (0.0, -(1.5 + jitter_b), 0.0),
     }
 
 
@@ -238,13 +238,42 @@ def _match_pose_bone_role(bone_name: str) -> str | None:
     return None
 
 
+def _bake_and_remove_shape_keys(bpy: Any, basemesh: Any) -> None:
+    """Bake active MPFB2 shape keys into mesh vertices so skin + modifiers match 1:1."""
+    if basemesh.data.shape_keys is None:
+        return
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    basemesh.select_set(True)
+    bpy.context.view_layer.objects.active = basemesh
+
+    try:
+        bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
+        return
+    except (TypeError, RuntimeError):
+        pass
+
+    mix_key = basemesh.shape_key_add(name="__mpfb2_baked_mix__", from_mix=True)
+    for kb in list(basemesh.data.shape_keys.key_blocks):
+        if kb.name != mix_key.name:
+            basemesh.shape_key_remove(kb)
+    basemesh.shape_key_remove(mix_key)
+
+
 def _apply_and_bake_rest_pose(
     bpy: Any,
     basemesh: Any,
     rig: Any,
     pose_angles: dict[str, tuple[float, float, float]],
 ) -> None:
-    """Rotate pose bones cleanly, bake mesh deformation, and reset bind pose."""
+    """Rotate pose bones cleanly in armature space, bake mesh, and reset bind pose."""
+    from mathutils import Euler  # type: ignore[import-not-found]
+
+    _bake_and_remove_shape_keys(bpy, basemesh)
+
+    bpy.ops.object.select_all(action="DESELECT")
+    rig.select_set(True)
     bpy.context.view_layer.objects.active = rig
     bpy.ops.object.mode_set(mode="POSE")
     for pbone in rig.pose.bones:
@@ -252,16 +281,24 @@ def _apply_and_bake_rest_pose(
         if role is None or role not in pose_angles:
             continue
         rx, ry, rz = pose_angles[role]
-        pbone.rotation_mode = "XYZ"
-        pbone.rotation_euler = (math.radians(rx), math.radians(ry), math.radians(rz))
+        r_arm = Euler((math.radians(rx), math.radians(ry), math.radians(rz)), "XYZ").to_matrix()
+        r_rest = pbone.bone.matrix_local.to_3x3()
+        r_basis = r_rest.inverted() @ r_arm @ r_rest
+        pbone.rotation_mode = "QUATERNION"
+        pbone.rotation_quaternion = r_basis.to_quaternion()
+    bpy.context.view_layer.update()
     bpy.ops.object.mode_set(mode="OBJECT")
 
     # Bake current pose onto mesh vertices, apply pose as armature rest pose, re-attach Armature
+    bpy.ops.object.select_all(action="DESELECT")
+    basemesh.select_set(True)
     bpy.context.view_layer.objects.active = basemesh
     arm_mods = [m for m in basemesh.modifiers if m.type == "ARMATURE"]
     for mod in arm_mods:
         bpy.ops.object.modifier_apply(modifier=mod.name)
 
+    bpy.ops.object.select_all(action="DESELECT")
+    rig.select_set(True)
     bpy.context.view_layer.objects.active = rig
     bpy.ops.object.mode_set(mode="POSE")
     bpy.ops.pose.armature_apply(selected=False)
@@ -307,55 +344,65 @@ def generate_corpus_in_blender(args: argparse.Namespace) -> None:
     emitted_records: list[dict[str, Any]] = []
     used_rig_type = str(args.rig_type)
 
-    for idx in range(int(args.count)):
-        pose_name = POSE_MODES[idx % len(POSE_MODES)]
-        macro_sample = sample_macro_profile(rng)
-        pose_angles = sample_rest_pose_angles(pose_name, rng)
+    try:
+        for idx in range(int(args.count)):
+            pose_name = POSE_MODES[idx % len(POSE_MODES)]
+            macro_sample = sample_macro_profile(rng)
+            pose_angles = sample_rest_pose_angles(pose_name, rng)
 
-        rel_path = f"mpfb2/mpfb2_{idx:04d}_{pose_name}.glb"
-        abs_glb = out_dir / rel_path
-        if abs_glb.exists() and not args.overwrite:
+            rel_path = f"mpfb2/mpfb2_{idx:04d}_{pose_name}.glb"
+            abs_glb = out_dir / rel_path
+            if abs_glb.exists() and not args.overwrite:
+                emitted_records.append(
+                    build_manifest_record(
+                        idx, rel_path, pose_name=pose_name, rig_type=used_rig_type
+                    )
+                )
+                continue
+
+            _clear_blender_scene(bpy)
+            macro = dict(target_service.get_default_macro_info_dict())
+            for key, val in macro_sample.items():
+                if key in macro:
+                    macro[key] = val
+
+            basemesh = human_service.create_human(
+                scale=0.1,
+                feet_on_ground=True,
+                macro_detail_dict=macro,
+            )
+            rig, used_rig_type = _add_rig_with_fallback(
+                human_service, basemesh, str(args.rig_type)
+            )
+            _bake_and_remove_shape_keys(bpy, basemesh)
+
+            if pose_name != "a_pose_native":
+                _apply_and_bake_rest_pose(bpy, basemesh, rig, pose_angles)
+
+            bpy.ops.object.select_all(action="DESELECT")
+            basemesh.select_set(True)
+            rig.select_set(True)
+            bpy.context.view_layer.objects.active = rig
+
+            bpy.ops.export_scene.gltf(
+                filepath=str(abs_glb),
+                export_format="GLB",
+                use_selection=True,
+                export_skins=True,
+                export_yup=True,
+                export_apply=False,
+            )
             emitted_records.append(
                 build_manifest_record(idx, rel_path, pose_name=pose_name, rig_type=used_rig_type)
             )
-            continue
-
-        _clear_blender_scene(bpy)
-        macro = dict(target_service.get_default_macro_info_dict())
-        for key, val in macro_sample.items():
-            if key in macro:
-                macro[key] = val
-
-        basemesh = human_service.create_human(
-            scale=0.1,
-            feet_on_ground=True,
-            macro_detail_dict=macro,
+            print(f"[{idx + 1}/{args.count}] Exported {rel_path} (rig={used_rig_type})")
+            if len(emitted_records) % 10 == 0:
+                write_manifest_deduped(manifest_path, emitted_records)
+    finally:
+        total = write_manifest_deduped(manifest_path, emitted_records)
+        print(
+            f"Done: {len(emitted_records)} generated/verified, {total} total in {manifest_path}"
         )
-        rig, used_rig_type = _add_rig_with_fallback(human_service, basemesh, str(args.rig_type))
-
-        if pose_name != "t_pose":
-            _apply_and_bake_rest_pose(bpy, basemesh, rig, pose_angles)
-
-        bpy.ops.object.select_all(action="DESELECT")
-        basemesh.select_set(True)
-        rig.select_set(True)
-        bpy.context.view_layer.objects.active = rig
-
-        bpy.ops.export_scene.gltf(
-            filepath=str(abs_glb),
-            export_format="GLB",
-            use_selection=True,
-            export_skins=True,
-            export_yup=True,
-            export_apply=False,
-        )
-        emitted_records.append(
-            build_manifest_record(idx, rel_path, pose_name=pose_name, rig_type=used_rig_type)
-        )
-        print(f"[{idx + 1}/{args.count}] Exported {rel_path} (rig={used_rig_type})")
-
-    total = write_manifest_deduped(manifest_path, emitted_records)
-    print(f"Done: {len(emitted_records)} generated/verified, {total} total in {manifest_path}")
 
 
 def main() -> None:

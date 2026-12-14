@@ -5,6 +5,7 @@ param(
     [string]$RigType = "game_engine",
     [string]$BlenderExe = "",
     [switch]$InstallMpfb,
+    [switch]$Overwrite,
     [switch]$Train
 )
 
@@ -61,11 +62,20 @@ if ($InstallMpfb) {
 }
 
 Write-Host "Generating $Count CC0-1.0 MPFB2 characters into $OutputDir..." -ForegroundColor Cyan
-& $blender --background --python "workers/blender/scripts/v1/generate_mpfb2_corpus.py" -- `
-    --output-dir $OutputDir `
-    --count $Count `
-    --seed $Seed `
-    --rig-type $RigType
+$blenderArgs = @(
+    "--background",
+    "--python-exit-code", "1",
+    "--python", "workers/blender/scripts/v1/generate_mpfb2_corpus.py",
+    "--",
+    "--output-dir", $OutputDir,
+    "--count", "$Count",
+    "--seed", "$Seed",
+    "--rig-type", $RigType
+)
+if ($Overwrite) {
+    $blenderArgs += "--overwrite"
+}
+& $blender @blenderArgs
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

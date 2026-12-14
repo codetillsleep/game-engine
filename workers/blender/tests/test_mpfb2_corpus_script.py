@@ -53,6 +53,14 @@ def test_sample_rest_pose_angles_and_bone_role_matching() -> None:
             "upper_leg_r",
         }
 
+    t_angles = _MOD.sample_rest_pose_angles("t_pose", random.Random(1))  # noqa: S311
+    assert t_angles["upper_arm_l"][1] < -30.0
+    assert t_angles["upper_arm_r"][1] > 30.0
+
+    relaxed_angles = _MOD.sample_rest_pose_angles("relaxed", random.Random(1))  # noqa: S311
+    assert 10.0 < relaxed_angles["upper_arm_l"][1] < 25.0
+    assert -25.0 < relaxed_angles["upper_arm_r"][1] < -10.0
+
     assert _MOD._match_pose_bone_role("upperarm_l") == "upper_arm_l"
     assert _MOD._match_pose_bone_role("lowerarm_r") == "lower_arm_r"
     assert _MOD._match_pose_bone_role("thigh_l") == "upper_leg_l"
@@ -65,16 +73,22 @@ def test_manifest_record_and_deduped_writer(tmp_path: Path) -> None:
     manifest = tmp_path / "manifest.jsonl"
     rows = [
         _MOD.build_manifest_record(
-            0, "mpfb2/mpfb2_0000_t_pose.glb", pose_name="t_pose", rig_type="game_engine"
-        ),
-        _MOD.build_manifest_record(
-            1,
-            "mpfb2/mpfb2_0001_a_pose_mild.glb",
-            pose_name="a_pose_mild",
+            0,
+            "mpfb2/mpfb2_0000_a_pose_native.glb",
+            pose_name="a_pose_native",
             rig_type="game_engine",
         ),
         _MOD.build_manifest_record(
-            0, "mpfb2/mpfb2_0000_t_pose.glb", pose_name="t_pose", rig_type="game_engine"
+            1,
+            "mpfb2/mpfb2_0001_t_pose.glb",
+            pose_name="t_pose",
+            rig_type="game_engine",
+        ),
+        _MOD.build_manifest_record(
+            0,
+            "mpfb2/mpfb2_0000_a_pose_native.glb",
+            pose_name="a_pose_native",
+            rig_type="game_engine",
         ),
     ]
     count = _MOD.write_manifest_deduped(manifest, rows)
