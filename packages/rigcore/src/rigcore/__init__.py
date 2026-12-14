@@ -40,6 +40,12 @@ from rigcore.retarget import (
     target_to_canonical,
     validate_retarget_maps,
 )
+from rigcore.reweight import (
+    CachedMeshWeightFeatures,
+    build_cached_mesh_features,
+    mirror_skin_weights,
+    resolve_weights_from_cached_features,
+)
 from rigcore.schema import (
     SCHEMA_VERSION,
     BoneRecord,
@@ -84,6 +90,11 @@ from rigcore.validators import (
     run_deformation_suite,
     validate_rig,
 )
+from rigcore.versioning import (
+    RigVersionDiff,
+    RigVersionHistory,
+    RigVersionSnapshot,
+)
 
 __version__ = "0.1.0"
 
@@ -103,6 +114,7 @@ __all__ = [
     "BatchCanonicalizationReport",
     "BoneRecord",
     "BoneTemplateSpec",
+    "CachedMeshWeightFeatures",
     "CanonicalizationResult",
     "DeformationSuiteReport",
     "DeformationThresholds",
@@ -116,6 +128,9 @@ __all__ = [
     "RigProvenance",
     "RigTemplate",
     "RigValidationReport",
+    "RigVersionDiff",
+    "RigVersionHistory",
+    "RigVersionSnapshot",
     "SeverityType",
     "SideType",
     "SkinBindingRef",
@@ -126,6 +141,7 @@ __all__ = [
     "__version__",
     "apply_rule_based_rolls",
     "bone_world_rotation",
+    "build_cached_mesh_features",
     "build_template_hierarchy_rig",
     "canonical_mirror_name",
     "canonical_to_target",
@@ -146,10 +162,12 @@ __all__ = [
     "gltf_quat_to_rotation_matrix",
     "laplacian_smooth_weights",
     "load_rig_json",
+    "mirror_skin_weights",
     "project_onto_simplex",
     "prune_top_k_weights",
     "refine_skin_weights",
     "render_pose_strip_png",
+    "resolve_weights_from_cached_features",
     "roll_from_bone_frame",
     "rotation_matrix_to_gltf_quat",
     "run_deformation_suite",

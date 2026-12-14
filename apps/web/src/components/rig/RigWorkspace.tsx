@@ -1,0 +1,934 @@
+"use client";
+
+import { Canvas } from "@react-three/fiber";
+import Link from "next/link";
+import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type * as THREE from "three";
+import { type RigEditorMode, RigScene } from "@/components/rig/RigScene";
+import { loadActiveModelAsync, setActiveModel } from "@/lib/activeModelStore";
+import {
+  buildCachedRigMesh,
+  computeTextHash,
+  diffRigVersions,
+  type EditorRig,
+  type EditorSkinWeights,
+  fitInitialHCoreRig,
+  FK_PRESET_POSES,
+  type FkPoseMap,
+  getAllowedParentNames,
+  getLowConfidenceBones,
+  MAX_UNDO_STEPS,
+  mirrorRigWeights,
+  moveRigJoint,
+  normalizeRigWeights,
+  renameRigBone,
+  reparentRigBone,
+  resolveSkinWeightsCached,
+  RigHistoryManager,
+  type RigVersionEntry,
+  serializeRigCanonical,
+  setRigBoneRoll,
+  smoothRigWeights,
+  type Vec3,
+} from "@/lib/rigEditor";
+import {
+  cloneThreeObject,
+  createDefaultDemoHumanoidGroup,
+  parseLocalModelBuffer,
+} from "@/lib/viewport";
+
+type InspectorTab = "joints" | "pose" | "weights" | "versions";
+
+export function RigWorkspace() {
+  const initialGroup = useMemo(() => createDefaultDemoHumanoidGroup(), []);
+  const [sourceObject, setSourceObject] = useState<THREE.Object3D>(initialGroup);
+  const [modelTitle, setModelTitle] = useState<string>("Canonical Demo Humanoid");
+
+  const cachedMesh = useMemo(() => buildCachedRigMesh(sourceObject), [sourceObject]);
+  const [rig, setRig] = useState<EditorRig>(() => fitInitialHCoreRig(initialGroup));
+  const [weights, setWeights] = useState<EditorSkinWeights>(
+    () => resolveSkinWeightsCached(buildCachedRigMesh(initialGroup), fitInitialHCoreRig(initialGroup)).weights,
+  );
+  const [reweightMs, setReweightMs] = useState<number>(0);
+
+  const historyRef = useRef<RigHistoryManager>(new RigHistoryManager({ rig, weights }));
+  const [historyTick, setHistoryTick] = useState(0);
+
+  const [mode, setMode] = useState<RigEditorMode>("edit");
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("joints");
+  const [selectedBoneName, setSelectedBoneName] = useState<string>("upper_arm_L");
+  const [selectedEndpoint, setSelectedEndpoint] = useState<"head" | "tail">("head");
+  const [mirrorSymmetry, setMirrorSymmetry] = useState<boolean>(true);
+  const [showSkeleton, setShowSkeleton] = useState<boolean>(true);
+  const [showHeatmap, setShowHeatmap] = useState<boolean>(false);
+  const [confidenceOverlay, setConfidenceOverlay] = useState<boolean>(false);
+  const [confidenceThreshold, setConfidenceThreshold] = useState<number>(0.72);
+  const [poseRotations, setPoseRotations] = useState<FkPoseMap>({});
+  const [renameDraft, setRenameDraft] = useState<string>("upper_arm_L");
+  const [versionNote, setVersionNote] = useState<string>("");
+  const [versions, setVersions] = useState<RigVersionEntry[]>(() => {
+    const canon = serializeRigCanonical(rig, weights);
+    return [
+      {
+        versionId: "v1",
+        createdAt: new Date().toISOString(),
+        note: "Initial auto-rig",
+        rig,
+        weights,
+        serializedCanonical: canon,
+        hashSha: computeTextHash(canon),
+      },
+    ];
+  });
+  const [compareFromId, setCompareFromId] = useState<string>("v1");
+  const [banner, setBanner] = useState<string | null>(null);
+
+  const loadNewCharacter = useCallback((obj: THREE.Object3D, title: string) => {
+    const nextCached = buildCachedRigMesh(obj);
+    const nextRig = fitInitialHCoreRig(obj);
+    const solved = resolveSkinWeightsCached(nextCached, nextRig);
+    const canon = serializeRigCanonical(nextRig, solved.weights);
+
+    setSourceObject(obj);
+    setModelTitle(title);
+    setRig(nextRig);
+    setWeights(solved.weights);
+    setReweightMs(solved.elapsedMs);
+    setPoseRotations({});
+    setSelectedBoneName("upper_arm_L");
+    setRenameDraft("upper_arm_L");
+    historyRef.current.reset({ rig: nextRig, weights: solved.weights });
+    setHistoryTick((t) => t + 1);
+    setVersions([
+      {
+        versionId: "v1",
+        createdAt: new Date().toISOString(),
+        note: `Loaded ${title}`,
+        rig: nextRig,
+        weights: solved.weights,
+        serializedCanonical: canon,
+        hashSha: computeTextHash(canon),
+      },
+    ]);
+    setCompareFromId("v1");
+  }, []);
+
+  // Load previously uploaded active model from /viewer or /annotate seamlessly
+  useEffect(() => {
+    let cancelled = false;
+    void loadActiveModelAsync().then((rec) => {
+      if (cancelled || !rec) return;
+      if (rec.cachedObject) {
+        loadNewCharacter(cloneThreeObject(rec.cachedObject), rec.filename);
+        return;
+      }
+      if (rec.buffer) {
+        void parseLocalModelBuffer(rec.buffer, rec.filename).then((parsed) => {
+          if (!cancelled) {
+            loadNewCharacter(parsed.root, rec.filename);
+          }
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadNewCharacter]);
+
+  const commitSnapshot = useCallback((nextRig: EditorRig, nextWeights: EditorSkinWeights) => {
+    setRig(nextRig);
+    setWeights(nextWeights);
+    historyRef.current.push({ rig: nextRig, weights: nextWeights });
+    setHistoryTick((t) => t + 1);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const prev = historyRef.current.undo();
+    if (!prev) return;
+    setRig(prev.rig);
+    setWeights(prev.weights);
+    setHistoryTick((t) => t + 1);
+    setBanner("Undid last rig edit.");
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    const next = historyRef.current.redo();
+    if (!next) return;
+    setRig(next.rig);
+    setWeights(next.weights);
+    setHistoryTick((t) => t + 1);
+    setBanner("Redid rig edit.");
+  }, []);
+
+  // Keyboard Undo / Redo shortcuts (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y)
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        handleRedo();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleUndo, handleRedo]);
+
+  const selectedBone = useMemo(
+    () => rig.bones.find((b) => b.name === selectedBoneName) ?? rig.bones[0],
+    [rig.bones, selectedBoneName],
+  );
+
+  useEffect(() => {
+    if (selectedBone) {
+      setRenameDraft(selectedBone.displayName);
+    }
+  }, [selectedBone]);
+
+  const lowConfBones = useMemo(
+    () => getLowConfidenceBones(rig, confidenceThreshold),
+    [rig, confidenceThreshold],
+  );
+  const allowedParents = useMemo(
+    () => getAllowedParentNames(rig, selectedBoneName),
+    [rig, selectedBoneName],
+  );
+
+  const handleReweight = useCallback(() => {
+    const res = resolveSkinWeightsCached(cachedMesh, rig);
+    commitSnapshot(rig, res.weights);
+    setReweightMs(res.elapsedMs);
+    setBanner(`Re-solved skin weights from cached mesh in ${res.elapsedMs.toFixed(1)} ms.`);
+  }, [cachedMesh, rig, commitSnapshot]);
+
+  async function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const parsed = await parseLocalModelBuffer(buf, file.name);
+      setActiveModel({
+        filename: file.name,
+        format: parsed.format,
+        fileSizeBytes: file.size,
+        buffer: buf,
+        nativeFaceCounts: parsed.nativeFaceCounts,
+        cachedObject: parsed.root,
+        updatedAt: Date.now(),
+      });
+      loadNewCharacter(parsed.root, file.name);
+      setBanner(`Loaded ${file.name} into Rig Editor.`);
+    } catch (err) {
+      setBanner(err instanceof Error ? err.message : "Failed to parse 3D file.");
+    }
+  }
+
+  function handleSaveVersion() {
+    const canon = serializeRigCanonical(rig, weights);
+    const nextId = `v${versions.length + 1}`;
+    const entry: RigVersionEntry = {
+      versionId: nextId,
+      createdAt: new Date().toISOString(),
+      note: versionNote.trim() || `Snapshot ${nextId}`,
+      rig,
+      weights,
+      serializedCanonical: canon,
+      hashSha: computeTextHash(canon),
+    };
+    setVersions((prev) => [...prev, entry]);
+    setVersionNote("");
+    setBanner(`Saved ${nextId} (${entry.hashSha}).`);
+  }
+
+  function handleRevertVersion(entry: RigVersionEntry) {
+    commitSnapshot(entry.rig, entry.weights);
+    setBanner(`Reverted byte-identically to ${entry.versionId} (sha=${entry.hashSha}).`);
+  }
+
+  function handleExportRigJson() {
+    const json = serializeRigCanonical(rig, weights);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${modelTitle.replace(/\.[^.]+$/, "")}_rig.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const latestVersion = versions[versions.length - 1];
+  const compareTarget = versions.find((v) => v.versionId === compareFromId) ?? versions[0];
+  const currentAsVersion: RigVersionEntry = useMemo(() => {
+    const canon = serializeRigCanonical(rig, weights);
+    return {
+      versionId: "current",
+      createdAt: "",
+      note: "Working",
+      rig,
+      weights,
+      serializedCanonical: canon,
+      hashSha: computeTextHash(canon),
+    };
+  }, [rig, weights]);
+
+  const versionDiff = useMemo(
+    () => (compareTarget ? diffRigVersions(compareTarget, currentAsVersion) : null),
+    [compareTarget, currentAsVersion],
+  );
+
+  // Keep lint happy on historyTick trigger read
+  const canUndo = historyTick >= 0 && historyRef.current.canUndo;
+  const canRedo = historyTick >= 0 && historyRef.current.canRedo;
+  const undoDepth = historyRef.current.undoDepth;
+  const redoDepth = historyRef.current.redoDepth;
+
+  const activePoseRot = poseRotations[selectedBoneName] ?? [0, 0, 0];
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#19191c] text-xs text-[#e2e2e7]">
+      {/* Top Studio Header */}
+      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#111] bg-[#1d1d1f] px-3">
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 rounded bg-[#28282c] px-2 py-0.5 text-[11px]">
+            <Link href="/projects" className="px-1 text-[#b5b5be] hover:text-white">
+              Projects
+            </Link>
+            <span className="text-[#4d4d55]">/</span>
+            <Link href="/viewer" className="px-1 text-[#b5b5be] hover:text-white">
+              3D Viewport
+            </Link>
+            <span className="text-[#4d4d55]">/</span>
+            <Link href="/annotate" className="px-1 text-[#b5b5be] hover:text-white">
+              Annotate
+            </Link>
+            <span className="text-[#4d4d55]">/</span>
+            <span className="px-1 font-semibold text-sky-300">Rig Editor</span>
+          </div>
+
+          <label className="cursor-pointer rounded bg-[#2a2a30] px-2.5 py-1 text-[11px] hover:bg-[#383842]">
+            Open 3D
+            <input
+              type="file"
+              accept=".glb,.gltf,.obj"
+              onChange={(e) => void handleFileUpload(e)}
+              className="sr-only"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => loadNewCharacter(createDefaultDemoHumanoidGroup(), "Canonical Demo Humanoid")}
+            className="rounded bg-[#2a2a30] px-2 py-1 text-[11px] hover:bg-[#383842]"
+          >
+            Demo Humanoid
+          </button>
+        </div>
+
+        {/* Center Mode Switch */}
+        <div className="flex items-center gap-1 rounded bg-[#252529] p-0.5 text-[11px]">
+          {(
+            [
+              ["edit", "Edit Joints", "joints"],
+              ["pose", "FK Pose", "pose"],
+              ["weights", "Weights", "weights"],
+            ] as const
+          ).map(([m, label, tab]) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => {
+                setMode(m);
+                setInspectorTab(tab);
+                if (m === "weights") setShowHeatmap(true);
+                if (m === "pose" && Object.keys(poseRotations).length === 0) {
+                  setPoseRotations({});
+                }
+              }}
+              className={`rounded px-2.5 py-1 font-medium ${
+                mode === m ? "bg-[#4772b3] text-white" : "text-[#bdbdc7] hover:text-white"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Right Quick Actions */}
+        <div className="flex items-center gap-1.5 text-[11px]">
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={!canUndo}
+            title={`Undo Ctrl+Z (${undoDepth}/${MAX_UNDO_STEPS})`}
+            className="rounded bg-[#2a2a30] px-2 py-1 disabled:opacity-40"
+          >
+            Undo ({undoDepth})
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={!canRedo}
+            title={`Redo Ctrl+Shift+Z (${redoDepth})`}
+            className="rounded bg-[#2a2a30] px-2 py-1 disabled:opacity-40"
+          >
+            Redo ({redoDepth})
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSkeleton((s) => !s)}
+            className={`rounded px-2 py-1 ${showSkeleton ? "bg-amber-600/80 text-white" : "bg-[#2a2a30]"}`}
+          >
+            Skeleton
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfidenceOverlay((c) => !c)}
+            className={`rounded px-2 py-1 ${confidenceOverlay ? "bg-rose-600 text-white" : "bg-[#2a2a30]"}`}
+          >
+            Confidence ({lowConfBones.length})
+          </button>
+          <button
+            type="button"
+            onClick={handleReweight}
+            className="rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500"
+          >
+            Re-solve Weights ({reweightMs.toFixed(0)}ms)
+          </button>
+          <button
+            type="button"
+            onClick={handleExportRigJson}
+            className="rounded bg-[#4772b3] px-2.5 py-1 font-semibold text-white hover:bg-[#5680c2]"
+          >
+            Export Rig JSON
+          </button>
+        </div>
+      </header>
+
+      {banner && (
+        <div className="flex items-center justify-between border-b border-sky-900/60 bg-sky-950/60 px-3 py-1 text-[11px] text-sky-200">
+          <span>{banner}</span>
+          <button type="button" onClick={() => setBanner(null)} className="text-sky-300 hover:text-white">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Main 3-Pane Studio */}
+      <div className="flex min-h-0 flex-1">
+        {/* Left Outliner + Low-Confidence Queue */}
+        <aside className="flex w-64 shrink-0 flex-col border-r border-[#111] bg-[#212125]">
+          <div className="border-b border-[#161619] p-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#8e8e99]">
+              Active Character
+            </div>
+            <div className="truncate font-medium text-white">{modelTitle}</div>
+            <div className="mt-1 text-[10px] text-[#9b9ba6]">
+              H-Core ({rig.bones.length} bones) • {cachedMesh.vertexCount.toLocaleString()} verts
+            </div>
+          </div>
+
+          {/* P3-26 Confidence Queue */}
+          <div className="border-b border-[#161619] p-2.5">
+            <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[#8e8e99]">
+              <span>Low-Confidence Queue</span>
+              <span className="text-rose-300">{lowConfBones.length}</span>
+            </div>
+            <input
+              type="range"
+              min={0.5}
+              max={0.95}
+              step={0.01}
+              value={confidenceThreshold}
+              onChange={(e) => setConfidenceThreshold(Number(e.target.value))}
+              className="mt-1.5 w-full accent-rose-500"
+            />
+            <div className="flex justify-between text-[10px] text-[#9b9ba6]">
+              <span>Threshold</span>
+              <span>{(confidenceThreshold * 100).toFixed(0)}%</span>
+            </div>
+            <div className="mt-1.5 max-h-28 space-y-1 overflow-y-auto">
+              {lowConfBones.length === 0 ? (
+                <div className="text-[10px] text-emerald-400">All joints above threshold.</div>
+              ) : (
+                lowConfBones.map((b) => (
+                  <button
+                    key={b.name}
+                    type="button"
+                    onClick={() => {
+                      setSelectedBoneName(b.name);
+                      setConfidenceOverlay(true);
+                    }}
+                    className="flex w-full items-center justify-between rounded bg-rose-950/50 px-2 py-1 text-left text-[11px] hover:bg-rose-900/60"
+                  >
+                    <span className="truncate text-rose-200">{b.displayName}</span>
+                    <span className="font-mono text-[10px] text-rose-300">
+                      {(b.confidence * 100).toFixed(0)}%
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Skeleton Tree */}
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[#8e8e99]">
+              Skeleton Hierarchy
+            </div>
+            <div className="space-y-0.5">
+              {rig.bones.map((b) => {
+                const isSel = b.name === selectedBoneName;
+                const low = b.confidence < confidenceThreshold;
+                return (
+                  <button
+                    key={b.name}
+                    type="button"
+                    onClick={() => setSelectedBoneName(b.name)}
+                    className={`flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] ${
+                      isSel ? "bg-[#4772b3] text-white" : "hover:bg-[#2c2c32]"
+                    }`}
+                  >
+                    <span className="truncate">
+                      {b.parent ? "└ " : ""}
+                      {b.displayName}
+                    </span>
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        low ? "bg-rose-500" : "bg-emerald-500"
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </aside>
+
+        {/* Center 3D Canvas */}
+        <main className="relative min-w-0 flex-1">
+          <Canvas dpr={[1, 2]}>
+            <RigScene
+              sourceObject={sourceObject}
+              cachedMesh={cachedMesh}
+              rig={rig}
+              weights={weights}
+              poseRotations={poseRotations}
+              mode={mode}
+              selectedBoneName={selectedBoneName}
+              selectedEndpoint={selectedEndpoint}
+              showSkeleton={showSkeleton}
+              showHeatmap={showHeatmap}
+              confidenceOverlay={confidenceOverlay}
+              confidenceThreshold={confidenceThreshold}
+              onSelectBone={setSelectedBoneName}
+              onDragJointPreview={(pos) =>
+                setRig((prev) =>
+                  moveRigJoint(prev, selectedBoneName, selectedEndpoint, pos, { mirrorSymmetry }),
+                )
+              }
+              onDragJointCommit={(pos) => {
+                const moved = moveRigJoint(rig, selectedBoneName, selectedEndpoint, pos, {
+                  mirrorSymmetry,
+                });
+                commitSnapshot(moved, weights);
+              }}
+            />
+          </Canvas>
+        </main>
+
+        {/* Right Tabbed Rig Tools Panel */}
+        <aside className="flex w-80 shrink-0 flex-col border-l border-[#111] bg-[#212125]">
+          <div className="grid grid-cols-4 border-b border-[#161619] bg-[#1c1c20] text-[11px]">
+            {(
+              [
+                ["joints", "Joints"],
+                ["pose", "FK Pose"],
+                ["weights", "Weights"],
+                ["versions", `Ver (${versions.length})`],
+              ] as const
+            ).map(([t, lbl]) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setInspectorTab(t)}
+                className={`py-2 font-medium ${
+                  inspectorTab === t
+                    ? "border-b-2 border-sky-400 text-white"
+                    : "text-[#9b9ba6] hover:text-white"
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+            {inspectorTab === "joints" && selectedBone && (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white">{selectedBone.name}</span>
+                  <label className="flex items-center gap-1.5 text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={mirrorSymmetry}
+                      onChange={(e) => setMirrorSymmetry(e.target.checked)}
+                    />
+                    X-Mirror
+                  </label>
+                </div>
+
+                {/* Head / Tail Endpoint Toggle */}
+                <div className="grid grid-cols-2 gap-1 rounded bg-[#18181b] p-1">
+                  {(["head", "tail"] as const).map((ep) => (
+                    <button
+                      key={ep}
+                      type="button"
+                      onClick={() => setSelectedEndpoint(ep)}
+                      className={`rounded py-1 capitalize ${
+                        selectedEndpoint === ep ? "bg-[#4772b3] text-white" : "text-[#aaa]"
+                      }`}
+                    >
+                      Move {ep}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Numeric X/Y/Z Position */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([0, 1, 2] as const).map((axis) => {
+                    const pt =
+                      selectedEndpoint === "head" ? selectedBone.head : selectedBone.tail;
+                    return (
+                      <label key={axis} className="block text-[10px] text-[#9b9ba6]">
+                        {["X", "Y", "Z"][axis]}
+                        <input
+                          type="number"
+                          step={0.01}
+                          value={Number(pt[axis].toFixed(3))}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (!Number.isFinite(val)) return;
+                            const nxt: Vec3 = [...pt] as Vec3;
+                            nxt[axis] = val;
+                            const moved = moveRigJoint(
+                              rig,
+                              selectedBone.name,
+                              selectedEndpoint,
+                              nxt,
+                              { mirrorSymmetry },
+                            );
+                            commitSnapshot(moved, weights);
+                          }}
+                          className="mt-0.5 w-full rounded bg-[#161619] px-1.5 py-1 text-white"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+
+                {/* Roll Edit */}
+                <div>
+                  <div className="flex justify-between text-[11px]">
+                    <span>Roll Angle</span>
+                    <span className="font-mono">{selectedBone.rollDeg.toFixed(1)}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={179}
+                    step={1}
+                    value={selectedBone.rollDeg}
+                    onChange={(e) => {
+                      const next = setRigBoneRoll(
+                        rig,
+                        selectedBone.name,
+                        Number(e.target.value),
+                        { mirrorSymmetry },
+                      );
+                      commitSnapshot(next, weights);
+                    }}
+                    className="mt-1 w-full accent-sky-400"
+                  />
+                </div>
+
+                {/* Display Rename */}
+                <div>
+                  <div className="text-[10px] uppercase text-[#8e8e99]">Display Name</div>
+                  <div className="mt-1 flex gap-1">
+                    <input
+                      type="text"
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      className="min-w-0 flex-1 rounded bg-[#161619] px-2 py-1 text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          const next = renameRigBone(rig, selectedBone.name, renameDraft);
+                          commitSnapshot(next, weights);
+                          setBanner(`Renamed '${selectedBone.name}' -> '${renameDraft}'.`);
+                        } catch (err) {
+                          setBanner(err instanceof Error ? err.message : "Rename failed.");
+                        }
+                      }}
+                      className="rounded bg-[#34343c] px-2 py-1 hover:bg-[#44444e]"
+                    >
+                      Rename
+                    </button>
+                  </div>
+                </div>
+
+                {/* Template-Guarded Reparent */}
+                <div>
+                  <div className="text-[10px] uppercase text-[#8e8e99]">
+                    Parent (Template Limits)
+                  </div>
+                  <select
+                    disabled={selectedBone.parent === null}
+                    value={selectedBone.parent ?? ""}
+                    onChange={(e) => {
+                      try {
+                        const next = reparentRigBone(rig, selectedBone.name, e.target.value);
+                        commitSnapshot(next, weights);
+                        setBanner(`Reparented '${selectedBone.name}' under '${e.target.value}'.`);
+                      } catch (err) {
+                        setBanner(err instanceof Error ? err.message : "Reparent failed.");
+                      }
+                    }}
+                    className="mt-1 w-full rounded bg-[#161619] px-2 py-1 text-white disabled:opacity-50"
+                  >
+                    {selectedBone.parent === null ? (
+                      <option value="">(Root: hips)</option>
+                    ) : (
+                      allowedParents.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              </>
+            )}
+
+            {inspectorTab === "pose" && (
+              <>
+                <div className="text-[10px] font-semibold uppercase text-[#8e8e99]">
+                  Preset FK Test Poses
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {FK_PRESET_POSES.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setMode("pose");
+                        setPoseRotations(preset.rotations);
+                      }}
+                      className="rounded bg-[#2b2b32] px-2 py-1.5 text-left hover:bg-[#3a3a45]"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="border-t border-[#161619] pt-2">
+                  <div className="mb-1 flex justify-between">
+                    <span className="font-semibold text-white">{selectedBoneName} FK</span>
+                    <button
+                      type="button"
+                      onClick={() => setPoseRotations({})}
+                      className="text-sky-400 hover:underline"
+                    >
+                      Reset All
+                    </button>
+                  </div>
+                  {(["Rx", "Ry", "Rz"] as const).map((lbl, idx) => (
+                    <div key={lbl} className="mt-1.5">
+                      <div className="flex justify-between text-[10px] text-[#9b9ba6]">
+                        <span>{lbl}</span>
+                        <span>{(activePoseRot[idx] ?? 0).toFixed(0)}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-120}
+                        max={120}
+                        step={1}
+                        value={activePoseRot[idx] ?? 0}
+                        onChange={(e) => {
+                          setMode("pose");
+                          const nextVec: Vec3 = [...activePoseRot] as Vec3;
+                          nextVec[idx] = Number(e.target.value);
+                          setPoseRotations((prev) => ({ ...prev, [selectedBoneName]: nextVec }));
+                        }}
+                        className="w-full accent-sky-400"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {inspectorTab === "weights" && (
+              <>
+                <label className="flex items-center justify-between rounded bg-[#2a2a31] px-2.5 py-2">
+                  <span>Per-Bone Weight Heatmap</span>
+                  <input
+                    type="checkbox"
+                    checked={showHeatmap}
+                    onChange={(e) => {
+                      setShowHeatmap(e.target.checked);
+                      if (e.target.checked) setConfidenceOverlay(false);
+                    }}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const smoothed = smoothRigWeights(weights, cachedMesh, {
+                      boneId: selectedBone?.id,
+                      iterations: 2,
+                      alpha: 0.35,
+                    });
+                    commitSnapshot(rig, smoothed);
+                    setBanner(`Smoothed weights around '${selectedBoneName}'.`);
+                  }}
+                  className="w-full rounded bg-[#2e2e36] px-3 py-1.5 text-left hover:bg-[#3c3c46]"
+                >
+                  Smooth Selected Bone Weights
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const norm = normalizeRigWeights(weights);
+                    commitSnapshot(rig, norm);
+                    setBanner("Normalized all skin weights to exact unit simplex sum.");
+                  }}
+                  className="w-full rounded bg-[#2e2e36] px-3 py-1.5 text-left hover:bg-[#3c3c46]"
+                >
+                  Normalize All Weights
+                </button>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const m = mirrorRigWeights(weights, cachedMesh, rig, "L_to_R");
+                      commitSnapshot(rig, m);
+                      setBanner("Mirrored skin weights L → R.");
+                    }}
+                    className="rounded bg-[#2e2e36] px-2 py-1.5 hover:bg-[#3c3c46]"
+                  >
+                    Mirror L → R
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const m = mirrorRigWeights(weights, cachedMesh, rig, "R_to_L");
+                      commitSnapshot(rig, m);
+                      setBanner("Mirrored skin weights R → L.");
+                    }}
+                    className="rounded bg-[#2e2e36] px-2 py-1.5 hover:bg-[#3c3c46]"
+                  >
+                    Mirror R → L
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleReweight}
+                  className="w-full rounded bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-500"
+                >
+                  Re-solve Cached Weights ({reweightMs.toFixed(1)} ms)
+                </button>
+              </>
+            )}
+
+            {inspectorTab === "versions" && (
+              <>
+                <div className="flex gap-1">
+                  <input
+                    type="text"
+                    placeholder="Version note..."
+                    value={versionNote}
+                    onChange={(e) => setVersionNote(e.target.value)}
+                    className="min-w-0 flex-1 rounded bg-[#161619] px-2 py-1 text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveVersion}
+                    className="rounded bg-[#4772b3] px-2.5 py-1 font-medium text-white hover:bg-[#5680c2]"
+                  >
+                    Save
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {versions.map((ver) => (
+                    <div
+                      key={ver.versionId}
+                      className="flex items-center justify-between rounded border border-[#2f2f37] bg-[#1a1a1e] px-2 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-white">
+                          {ver.versionId} • {ver.note}
+                        </div>
+                        <div className="font-mono text-[10px] text-[#8d8d98]">
+                          sha={ver.hashSha}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRevertVersion(ver)}
+                        className="rounded bg-[#2e2e36] px-2 py-1 text-[10px] hover:bg-[#4772b3] hover:text-white"
+                      >
+                        Revert
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="border-t border-[#161619] pt-2">
+                  <div className="text-[10px] font-semibold uppercase text-[#8e8e99]">
+                    Diff vs Baseline Snapshot ({latestVersion?.versionId})
+                  </div>
+                  <select
+                    value={compareFromId}
+                    onChange={(e) => setCompareFromId(e.target.value)}
+                    className="mt-1 w-full rounded bg-[#161619] px-2 py-1 text-white"
+                  >
+                    {versions.map((v) => (
+                      <option key={v.versionId} value={v.versionId}>
+                        Compare {v.versionId} → working
+                      </option>
+                    ))}
+                  </select>
+                  {versionDiff && (
+                    <div className="mt-2 space-y-1 rounded bg-[#161619] p-2 text-[10px] text-[#c7c7d1]">
+                      <div>Moved bones: {versionDiff.movedBones.length}</div>
+                      <div>Roll changes: {versionDiff.rollChangedBones.length}</div>
+                      <div>Reparented: {versionDiff.reparentedBones.length}</div>
+                      <div>Weight L1 delta: {versionDiff.meanWeightL1.toFixed(5)}</div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

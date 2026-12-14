@@ -265,12 +265,12 @@ Fallback: low model confidence => classical path (landmark-fitted template + Ble
 - [x] P3-19 12+ poses: arm raise, elbow 90, knee bend, hip flex, spine twist, head turn... metrics: volume change, self-intersection, twist collapse, outlier displacement
 - [x] P3-20 Golden characters regression set tracked every release
 ### M7 Rig editor + correction (parallel)
-- [ ] P3-21 Skeleton overlay, bone select, per-bone weight heatmap, FK posing
-- [ ] P3-22 Joint move with symmetry mirror, rename, reparent (template limits), roll edit
-- [ ] P3-23 Re-solve weights after edits (cached features; 50k-tri mesh <30 s, prov)
-- [ ] P3-24 Weight tools: heatmap, smooth, normalize, mirror (MVP); brush paint (post-MVP)
-- [ ] P3-25 Rig versions, diff, revert (byte-identical); undo/redo >=50 steps
-- [ ] P3-26 Confidence overlay: low-confidence joints/regions highlighted
+- [x] P3-21 Skeleton overlay, bone select, per-bone weight heatmap, FK posing
+- [x] P3-22 Joint move with symmetry mirror, rename, reparent (template limits), roll edit
+- [x] P3-23 Re-solve weights after edits (cached features; 50k-tri mesh <30 s, prov)
+- [x] P3-24 Weight tools: heatmap, smooth, normalize, mirror (MVP); brush paint (post-MVP)
+- [x] P3-25 Rig versions, diff, revert (byte-identical); undo/redo >=50 steps
+- [x] P3-26 Confidence overlay: low-confidence joints/regions highlighted
 ### M8 Integration + closed beta
 - [ ] P3-27 Shadow mode (model path vs classical) -> promote on evidence; rollback <=15 min
 - [ ] P3-28 Eligibility gate: humanoid class conf >= threshold AND readiness >= threshold (or repairable); show reason if ineligible

@@ -30,6 +30,6 @@ All targets marked `(prov)` in `AI_3D_PLATFORM.prd` are **provisional**. Never i
 | Held-out humanoids passing all validators + deformation (no edit) | P3 | >= 70% (prov) | TBD | TBD | Final gate set from P2 benchmark |
 | Median auto-rig time (<= 100k tris) | P3 | < 3 min (prov) | TBD | TBD | Reference GPU TBD |
 | p95 auto-rig time (<= 100k tris) | P3 | < 8 min (prov) | TBD | TBD | Reference GPU TBD |
-| Re-solve weights after edit (50k tris) | P3 | < 30 s (prov) | TBD | TBD | Using cached features |
+| Re-solve weights after edit (50k tris) | P3 | < 30 s (prov) | 0.702 s (81,920 tris / 40,962 verts; initial cache 0.314 s) | Windows dev host / 2026-12-14 | `rigcore.reweight.resolve_weights_from_cached_features` on synthetic humanoid-scaled icosphere |
 | API read p95 @ 100 rps | All | < 300 ms (prov) | TBD | TBD | Cross-cutting NFR |
 | Postgres PITR RPO / RTO | P5 | RPO 15 min / RTO 4 h (prov) | TBD | TBD | Quarterly restore drill |

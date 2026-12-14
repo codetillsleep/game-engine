@@ -112,6 +112,12 @@ export function ViewportToolbar({
           <Link href="/annotate" className="px-1.5 py-0.5 text-[#bdbdbd] hover:text-white">
             Annotate
           </Link>
+          <span aria-hidden="true" className="text-[#4a4a4a]">
+            /
+          </span>
+          <Link href="/rig" className="px-1.5 py-0.5 text-[#bdbdbd] hover:text-white">
+            Rig
+          </Link>
         </div>
 
         <label className="cursor-pointer rounded bg-[#282828] px-2 py-1 text-[#dcdcdc] hover:bg-[#383838]">
