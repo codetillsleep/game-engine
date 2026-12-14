@@ -27,7 +27,7 @@ from gpu_worker.models import (
 )
 from gpu_worker.observability import extract_trace_context
 from gpu_worker.tasks.inference import ObjectStore, point_cloud_to_tensor, select_device
-from meshcore.canonical import CanonicalMesh
+from meshcore.canonical import CanonicalMesh, CanonicalMeta, compute_canonical_hash
 from meshcore.features import (
     apply_affine_points,
     build_mesh_graph,
@@ -310,6 +310,160 @@ def run_classical_rig_path(
     )
 
 
+def _cluster_proxy_mesh_for_skin_inference(
+    mesh: CanonicalMesh,
+    max_verts: int,
+) -> tuple[CanonicalMesh, NDArray[np.int64]]:
+    """Cluster a high-poly mesh to <= max_verts while preserving vertex-to-cluster mapping."""
+    verts = mesh.vertices
+    faces = mesh.faces
+    v64 = verts.astype(np.float64)
+    vmin = np.min(v64, axis=0)
+    vmax = np.max(v64, axis=0)
+    span = np.maximum(vmax - vmin, 1e-5)
+
+    bins = max(8, round((max_verts * 2.0) ** (1.0 / 3.0) * 2.0))
+    chosen_inv: NDArray[np.int64] | None = None
+    chosen_counts: NDArray[np.int64] | None = None
+    n_clusters = int(verts.shape[0])
+    for _ in range(12):
+        coords = np.floor((v64 - vmin[None, :]) / span[None, :] * float(bins)).astype(np.int64)
+        _, inv, counts = np.unique(coords, axis=0, return_inverse=True, return_counts=True)
+        n_clusters = int(counts.shape[0])
+        chosen_inv = inv
+        chosen_counts = counts
+        if n_clusters <= max_verts:
+            break
+        bins = max(4, int(bins * max(0.55, (max_verts / max(n_clusters, 1)) ** (1.0 / 3.0))))
+
+    if chosen_inv is None or chosen_counts is None or n_clusters > max_verts:
+        step = max(2, int(np.ceil(verts.shape[0] / max_verts)))
+        chosen_inv = np.minimum(np.arange(verts.shape[0], dtype=np.int64) // step, max_verts - 1)
+        n_clusters = int(chosen_inv.max()) + 1
+        chosen_counts = np.bincount(chosen_inv, minlength=n_clusters)
+
+    safe_counts = np.maximum(chosen_counts, 1)[:, None].astype(np.float64)
+    new_verts64 = np.zeros((n_clusters, 3), dtype=np.float64)
+    np.add.at(new_verts64, chosen_inv, v64)
+    new_verts64 /= safe_counts
+    new_verts = new_verts64.astype(np.float32)
+
+    mapped_faces = chosen_inv[faces]
+    valid_tri = (
+        (mapped_faces[:, 0] != mapped_faces[:, 1])
+        & (mapped_faces[:, 1] != mapped_faces[:, 2])
+        & (mapped_faces[:, 0] != mapped_faces[:, 2])
+    )
+    new_faces = mapped_faces[valid_tri].astype(np.int32)
+    if new_faces.shape[0] == 0:
+        limit = min(n_clusters - 2, 16)
+        new_faces = np.asarray(
+            [[0, i + 1, i + 2] for i in range(max(limit, 0))],
+            dtype=np.int32,
+        )
+
+    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    if new_faces.shape[0] > 0:
+        v0 = new_verts64[new_faces[:, 0]]
+        v1 = new_verts64[new_faces[:, 1]]
+        v2 = new_verts64[new_faces[:, 2]]
+        cross = np.cross(v1 - v0, v2 - v0)
+        f_len = np.linalg.norm(cross, axis=1, keepdims=True)
+        f_norms = np.where(f_len > 1e-12, cross / np.maximum(f_len, 1e-12), up).astype(np.float32)
+        v_acc = np.zeros_like(new_verts64, dtype=np.float64)
+        np.add.at(v_acc, new_faces[:, 0], cross)
+        np.add.at(v_acc, new_faces[:, 1], cross)
+        np.add.at(v_acc, new_faces[:, 2], cross)
+        v_len = np.linalg.norm(v_acc, axis=1, keepdims=True)
+        v_norms = np.where(v_len > 1e-12, v_acc / np.maximum(v_len, 1e-12), up).astype(np.float32)
+    else:
+        f_norms = np.zeros((0, 3), dtype=np.float32)
+        v_norms = np.tile(up.astype(np.float32), (n_clusters, 1))
+
+    bmin = np.min(new_verts, axis=0)
+    bmax = np.max(new_verts, axis=0)
+    proxy = CanonicalMesh(
+        vertices=new_verts,
+        faces=new_faces,
+        face_to_polygon=np.arange(new_faces.shape[0], dtype=np.int32),
+        vertex_normals=v_norms,
+        face_normals=f_norms,
+        transform_to_source=np.eye(4, dtype=np.float64),
+        meta=CanonicalMeta(
+            source_format=mesh.meta.source_format,
+            units="meters",
+            bbox_min=(float(bmin[0]), float(bmin[1]), float(bmin[2])),
+            bbox_max=(float(bmax[0]), float(bmax[1]), float(bmax[2])),
+            topology_stats={"vertex_count": n_clusters, "face_count": int(new_faces.shape[0])},
+        ),
+    )
+    proxy.meta.sha256 = compute_canonical_hash(proxy)
+    return proxy, chosen_inv
+
+
+def _snap_out_of_bounds_joints_to_volume(
+    rig: Rig,
+    vertices: NDArray[np.float32] | NDArray[np.float64],
+) -> Rig:
+    """Pull out-of-AABB predicted joints onto nearby mesh surface centroids."""
+    v64 = np.asarray(vertices, dtype=np.float64)
+    if v64.shape[0] == 0:
+        return rig
+
+    vmin = np.min(v64, axis=0)
+    vmax = np.max(v64, axis=0)
+    k = min(16, int(v64.shape[0]))
+    heads = np.asarray([b.head for b in rig.bones], dtype=np.float64)
+    tails = np.asarray([b.tail for b in rig.bones], dtype=np.float64)
+    orig_heads = heads.copy()
+    name_to_id = {b.name: idx for idx, b in enumerate(rig.bones)}
+
+    changed = False
+    for idx, bone in enumerate(rig.bones):
+        h = heads[idx]
+        if not (bool(np.any(h < vmin)) or bool(np.any(h > vmax))):
+            continue
+        dists_sq = np.sum((v64 - h[None, :]) ** 2, axis=1)
+        nn_idx = np.argpartition(dists_sq, kth=k - 1)[:k]
+        snapped_h = np.mean(v64[nn_idx], axis=0)
+
+        vec = tails[idx] - h
+        vec_len = float(np.linalg.norm(vec))
+        if vec_len < 1e-3:
+            vec = np.array([0.0, 1e-2, 0.0], dtype=np.float64)
+        heads[idx] = snapped_h
+        tails[idx] = snapped_h + vec
+
+        if bone.parent is not None and bone.parent in name_to_id:
+            p_idx = name_to_id[bone.parent]
+            if (
+                float(np.linalg.norm(tails[p_idx] - orig_heads[idx])) <= 1e-4
+                and float(np.linalg.norm(snapped_h - heads[p_idx])) >= 1e-3
+            ):
+                tails[p_idx] = snapped_h
+        changed = True
+
+    if not changed:
+        return rig
+
+    return rig.model_copy(
+        update={
+            "bones": [
+                BoneRecord(
+                    id=b.id,
+                    name=b.name,
+                    parent=b.parent,
+                    head=(float(heads[idx, 0]), float(heads[idx, 1]), float(heads[idx, 2])),
+                    tail=(float(tails[idx, 0]), float(tails[idx, 1]), float(tails[idx, 2])),
+                    roll_deg=b.roll_deg,
+                    confidence=b.confidence,
+                )
+                for idx, b in enumerate(rig.bones)
+            ]
+        }
+    )
+
+
 def _run_registry_model_predictor(
     mesh: CanonicalMesh,
     template: TemplateName,
@@ -372,6 +526,7 @@ def _run_registry_model_predictor(
         model_version=joint_entry.model_version,
         input_sha256=mesh.meta.sha256,
     )
+    rig = _snap_out_of_bounds_joints_to_volume(rig, mesh.vertices)
     rig = apply_rule_based_rolls(rig)
 
     if roll_entry is not None:
@@ -417,7 +572,14 @@ def _run_registry_model_predictor(
             }
         )
 
-    mg = build_mesh_graph(mesh, knn_k=8, seed=0)
+    max_skin_verts = int(skin_entry.config.get("max_skin_verts", 4096))
+    inv_map: NDArray[np.int64] | None = None
+    if int(mesh.vertices.shape[0]) > max_skin_verts:
+        skin_mesh, inv_map = _cluster_proxy_mesh_for_skin_inference(mesh, max_skin_verts)
+    else:
+        skin_mesh = mesh
+
+    mg = build_mesh_graph(skin_mesh, knn_k=8, seed=0)
     heads_norm = (
         np.hstack(
             [
@@ -452,10 +614,13 @@ def _run_registry_model_predictor(
             torch.from_numpy(parent_idx).to(torch_device),
         )
     dense_np = dense_w.detach().cpu().numpy().astype(np.float64)
+    if inv_map is not None:
+        dense_np = dense_np[inv_map]
     sparse_weights = refine_skin_weights(
         dense_np,
         mesh.faces,
         max_influences=4,
+        smooth_iters=2 if inv_map is not None else 1,
     )
     version_tag = f"{joint_entry.model_version}+{skin_entry.model_version}"
     return rig, sparse_weights, version_tag

@@ -101,7 +101,7 @@ def build_manifest_record(
     *,
     pose_name: str,
     rig_type: str,
-    archetype_count: int = 20,
+    archetype_count: int = 21,
 ) -> dict[str, Any]:
     """Build one manifest.jsonl row compliant with ml.dataset.rig_corpus."""
     return {

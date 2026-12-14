@@ -206,3 +206,57 @@ def test_gpu_celery_tasks_auto_rig_reweight_and_export() -> None:
     assert glb_bytes[:4] == b"glTF"
     loaded = pygltflib.GLTF2.load_from_bytes(glb_bytes)
     assert len(loaded.skins) == 1
+
+
+def test_cluster_proxy_mesh_caps_vertices_and_maps_weights_back() -> None:
+    from gpu_worker.tasks.rigging import _cluster_proxy_mesh_for_skin_inference
+
+    box = trimesh.creation.box(extents=[1.2, 1.8, 0.4]).subdivide().subdivide().subdivide()
+    verts = np.asarray(box.vertices, dtype=np.float32)
+    faces = np.asarray(box.faces, dtype=np.int32)
+    mesh = CanonicalMesh(
+        vertices=verts,
+        faces=faces,
+        face_to_polygon=np.arange(faces.shape[0], dtype=np.int32),
+        vertex_normals=np.asarray(box.vertex_normals, dtype=np.float32),
+        face_normals=np.asarray(box.face_normals, dtype=np.float32),
+        transform_to_source=np.eye(4, dtype=np.float64),
+        meta=CanonicalMeta(source_format="glb", units="meters"),
+    )
+    mesh.meta.sha256 = compute_canonical_hash(mesh)
+    assert int(mesh.vertices.shape[0]) > 150
+
+    proxy, inv_map = _cluster_proxy_mesh_for_skin_inference(mesh, max_verts=150)
+    assert int(proxy.vertices.shape[0]) <= 150
+    assert int(proxy.faces.shape[0]) >= 4
+    assert inv_map.shape == (int(mesh.vertices.shape[0]),)
+    assert int(inv_map.max()) < int(proxy.vertices.shape[0])
+    proxy_w = np.ones((int(proxy.vertices.shape[0]), 24), dtype=np.float32) / 24.0
+    projected = proxy_w[inv_map]
+    assert projected.shape == (int(mesh.vertices.shape[0]), 24)
+    assert np.allclose(np.sum(projected, axis=1), 1.0, atol=1e-5)
+
+
+def test_snap_out_of_bounds_joints_pulls_only_outside_joints_inside_aabb() -> None:
+    from gpu_worker.tasks.rigging import _snap_out_of_bounds_joints_to_volume
+
+    mesh = _build_demo_humanoid_mesh()
+    heads = np.asarray([s.default_head for s in H_CORE_TEMPLATE.specs], dtype=np.float64)
+    tails = np.asarray([s.default_tail for s in H_CORE_TEMPLATE.specs], dtype=np.float64)
+    hand_idx = list(H_CORE_TEMPLATE.bone_names).index("hand_L")
+    lower_idx = list(H_CORE_TEMPLATE.bone_names).index("lower_arm_L")
+    # Push hand_L head outside the mesh AABB while leaving other joints unchanged.
+    heads[hand_idx, 0] = 2.5
+    tails[hand_idx, 0] = 2.6
+    tails[lower_idx] = heads[hand_idx]
+    rig = build_template_hierarchy_rig(heads, tails, template="H-Core")
+
+    snapped = _snap_out_of_bounds_joints_to_volume(rig, mesh.vertices)
+    vmin = np.min(mesh.vertices.astype(np.float64), axis=0)
+    vmax = np.max(mesh.vertices.astype(np.float64), axis=0)
+    snapped_hand = np.asarray(snapped.bones[hand_idx].head, dtype=np.float64)
+    assert bool(np.all(snapped_hand >= vmin) and np.all(snapped_hand <= vmax))
+    # Coincident parent tail stays synced with snapped child head.
+    assert np.allclose(snapped.bones[lower_idx].tail, snapped_hand, atol=1e-6)
+    # In-bounds hips joint stays identical.
+    assert np.allclose(snapped.bones[0].head, rig.bones[0].head, atol=1e-6)

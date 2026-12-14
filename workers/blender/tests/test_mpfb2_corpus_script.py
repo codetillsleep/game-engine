@@ -103,10 +103,10 @@ def test_manifest_record_and_deduped_writer(tmp_path: Path) -> None:
     assert parsed0["source_up"] == "+Y"
     assert parsed0["artist_id"] == "mpfb2_archetype_00"
 
-    parsed20 = _MOD.build_manifest_record(
-        20, "mpfb2/mpfb2_0020_t_pose.glb", pose_name="t_pose", rig_type="game_engine"
+    parsed21 = _MOD.build_manifest_record(
+        21, "mpfb2/mpfb2_0021_t_pose.glb", pose_name="t_pose", rig_type="game_engine"
     )
-    assert parsed20["artist_id"] == "mpfb2_archetype_00"
+    assert parsed21["artist_id"] == "mpfb2_archetype_00"
 
 
 def test_parse_cli_args_handles_blender_double_dash() -> None:

@@ -539,6 +539,25 @@ def _train_joint_predictor(
     val_gt_t = np.stack([i.gt_tails_world for i in val_items], axis=0)
     val_diags = np.asarray([i.bbox_diag_world for i in val_items], dtype=np.float64)
 
+    _DISTAL_LIMB_BONES = {
+        "lower_arm_L",
+        "lower_arm_R",
+        "hand_L",
+        "hand_R",
+        "lower_leg_L",
+        "lower_leg_R",
+        "foot_L",
+        "foot_R",
+        "toe_L",
+        "toe_R",
+    }
+    joint_weights = torch.tensor(
+        [2.0 if name in _DISTAL_LIMB_BONES else 1.0 for name in _HCORE_NAMES],
+        dtype=torch.float32,
+        device=device,
+    )
+    mirror_idx = torch.tensor(_MIRROR_PERM, dtype=torch.long, device=device)
+
     best_val = float("inf")
     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     rng = np.random.default_rng(seed)
@@ -550,27 +569,57 @@ def _train_joint_predictor(
         perm = rng.permutation(n_train)
         for start_idx in range(0, n_train, batch_size):
             idx_t = torch.from_numpy(perm[start_idx : start_idx + batch_size]).long()
-            bx = tr_pts[idx_t].to(device)
-            bh = tr_h[idx_t].to(device)
-            bt = tr_t[idx_t].to(device)
-            bd = tr_d[idx_t].to(device)
+            bx = tr_pts[idx_t].to(device).clone()
+            bh = tr_h[idx_t].to(device).clone()
+            bt = tr_t[idx_t].to(device).clone()
+            bd = tr_d[idx_t].to(device).clone()
+
+            # Online bilateral mirror & anisotropic proportion augmentation for pose generalization
+            bsz = bx.shape[0]
+            mir_mask = torch.rand(bsz, device=device) < 0.5
+            if torch.any(mir_mask):
+                bx[mir_mask, :, 0] *= -1.0
+                bx[mir_mask, :, 3] *= -1.0
+                bh_m = bh[mir_mask]
+                bt_m = bt[mir_mask]
+                bh_m[:, :, 0] *= -1.0
+                bt_m[:, :, 0] *= -1.0
+                bh[mir_mask] = bh_m[:, mirror_idx]
+                bt[mir_mask] = bt_m[:, mirror_idx]
+
+            scale_xyz = 0.90 + 0.22 * torch.rand((bsz, 1, 3), device=device)
+            bx[:, :, 0:3] *= scale_xyz
+            bx[:, :, 3:6] = F.normalize(bx[:, :, 3:6] / scale_xyz, dim=-1, eps=1e-6)
+            bx[:, :, 0:3] += 0.002 * torch.randn_like(bx[:, :, 0:3])
+            bh *= scale_xyz
+            bt *= scale_xyz
+            bd *= scale_xyz.mean(dim=-1).squeeze(-1)
 
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=use_amp):
                 pred_h, pred_t, conf_logits = model(bx)
-                loss_pos = F.smooth_l1_loss(pred_h, bh, beta=0.02) + F.smooth_l1_loss(
-                    pred_t, bt, beta=0.02
+                per_j_h = torch.mean(
+                    F.smooth_l1_loss(pred_h, bh, beta=0.02, reduction="none"),
+                    dim=-1,
                 )
+                per_j_t = torch.mean(
+                    F.smooth_l1_loss(pred_t, bt, beta=0.02, reduction="none"),
+                    dim=-1,
+                )
+                loss_pos = torch.mean((per_j_h + per_j_t) * joint_weights.unsqueeze(0))
                 loss_len = F.l1_loss(
                     torch.norm(pred_t - pred_h, dim=-1),
                     torch.norm(bt - bh, dim=-1),
                 )
+                pred_dir = F.normalize(pred_t - pred_h, dim=-1, eps=1e-6)
+                gt_dir = F.normalize(bt - bh, dim=-1, eps=1e-6)
+                loss_dir = torch.mean(1.0 - torch.sum(pred_dir * gt_dir, dim=-1))
                 err_norm = torch.norm(pred_h.detach() - bh, dim=-1) / torch.clamp(
                     bd.unsqueeze(1), min=1e-6
                 )
                 conf_targets = (err_norm <= accuracy_threshold).float()
                 loss_conf = F.binary_cross_entropy_with_logits(conf_logits, conf_targets)
-                loss = loss_pos + 0.5 * loss_len + 0.15 * loss_conf
+                loss = loss_pos + 0.5 * loss_len + 0.25 * loss_dir + 0.15 * loss_conf
 
             scaler.scale(loss).backward()  # type: ignore[no-untyped-call]
             scaler.step(optimizer)
@@ -819,6 +868,7 @@ def _train_skin_weights(
     epochs: int,
     seed: int,
     augment_skin: bool,
+    max_skin_verts: int,
 ) -> tuple[Path, str, dict[str, Any], dict[str, Any]]:
     model = MeshGraphSkinWeightNet(
         node_in_dim=9,
@@ -939,6 +989,7 @@ def _train_skin_weights(
         "num_bones": 24,
         "d_model": d_model,
         "knn_k": 8,
+        "max_skin_verts": max_skin_verts,
         "epochs": epochs,
         "seed": seed,
     }
@@ -956,8 +1007,8 @@ def train_real_rig_suite(
     default_artist: str = "",
     model_version: str = "0.1.0-real",
     dataset_version: str | None = None,
-    joint_epochs: int = 80,
-    roll_epochs: int = 60,
+    joint_epochs: int = 120,
+    roll_epochs: int = 80,
     skin_epochs: int = 60,
     batch_size: int = 16,
     model_points: int = 2048,
@@ -1115,6 +1166,7 @@ def train_real_rig_suite(
         epochs=skin_epochs,
         seed=seed,
         augment_skin=augment_skin,
+        max_skin_verts=max_skin_verts,
     )
     print(
         f"[3/3] Done skin_weights_hcore: "
@@ -1277,8 +1329,8 @@ def main() -> None:
     parser.add_argument("--default-artist", type=str, default="")
     parser.add_argument("--model-version", type=str, default="0.1.0-real")
     parser.add_argument("--dataset-version", type=str, default=None)
-    parser.add_argument("--joint-epochs", type=int, default=80)
-    parser.add_argument("--roll-epochs", type=int, default=60)
+    parser.add_argument("--joint-epochs", type=int, default=120)
+    parser.add_argument("--roll-epochs", type=int, default=80)
     parser.add_argument("--skin-epochs", type=int, default=60)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--model-points", type=int, default=2048)
