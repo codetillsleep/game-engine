@@ -153,7 +153,25 @@ def build_canonical_mesh(
 
     bmin = canonical_verts.min(axis=0)
     bmax = canonical_verts.max(axis=0)
-    anim_names = list(skeleton.animation_names) if skeleton is not None else []
+    normalized_skeleton = skeleton
+    if skeleton is not None:
+        canonical_rest = np.matmul(
+            to_canonical[None, :, :],
+            skeleton.rest_matrices.astype(np.float64),
+        ).astype(np.float32)
+        normalized_skeleton = SkeletonSkinInfo(
+            bone_names=list(skeleton.bone_names),
+            bone_parents=skeleton.bone_parents.copy(),
+            rest_matrices=canonical_rest,
+            skin_idx=skeleton.skin_idx.copy(),
+            skin_w=skeleton.skin_w.copy(),
+            animation_names=list(skeleton.animation_names),
+        )
+    anim_names = (
+        list(normalized_skeleton.animation_names)
+        if normalized_skeleton is not None
+        else []
+    )
     meta = CanonicalMeta(
         schema_version=SCHEMA_VERSION,
         source_format=source_format,
@@ -169,7 +187,7 @@ def build_canonical_mesh(
             "material_count": len(materials or []),
         },
         warnings=list(warnings or []),
-        has_skeleton=skeleton is not None,
+        has_skeleton=normalized_skeleton is not None,
         has_animation=len(anim_names) > 0,
         animation_names=anim_names,
     )
@@ -186,7 +204,7 @@ def build_canonical_mesh(
         loop_to_vertex=loop_to_vertex,
         vertex_colors=vertex_colors,
         materials=list(materials or []),
-        skeleton=skeleton,
+        skeleton=normalized_skeleton,
     )
     mesh.meta.sha256 = compute_canonical_hash(mesh)
     return mesh

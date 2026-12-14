@@ -207,6 +207,9 @@ def _extract_gltf_skeleton(
     skin_idx_list: list[NDArray[np.int32]],
     skin_w_list: list[NDArray[np.float32]],
     extra_files: dict[str, bytes] | None,
+    *,
+    mesh_world_mat: NDArray[np.float64] | None = None,
+    node_transforms: dict[int, NDArray[np.float64]] | None = None,
 ) -> SkeletonSkinInfo | None:
     if not gltf.skins or not skin_idx_list or not skin_w_list:
         return None
@@ -233,12 +236,15 @@ def _extract_gltf_skeleton(
     if skin.inverseBindMatrices is not None:
         raw_ibm = _read_accessor(gltf, skin.inverseBindMatrices, extra_files)
         ibm = raw_ibm.reshape((len(joints), 4, 4)).transpose(0, 2, 1).astype(np.float64)
-        rest_matrices = np.linalg.inv(ibm).astype(np.float32)
+        inv_ibm = np.linalg.inv(ibm)
+        world_mat = mesh_world_mat if mesh_world_mat is not None else np.eye(4, dtype=np.float64)
+        rest_matrices = np.matmul(world_mat[None, :, :], inv_ibm).astype(np.float32)
     else:
-        rest_matrices = np.broadcast_to(
-            np.eye(4, dtype=np.float32),
-            (len(joints), 4, 4),
-        ).copy()
+        nt = node_transforms or {}
+        rest_matrices = np.stack(
+            [nt.get(node_idx, np.eye(4, dtype=np.float64)) for node_idx in joints],
+            axis=0,
+        ).astype(np.float32)
 
     all_idx = np.vstack(skin_idx_list).astype(np.int32)
     all_w = np.vstack(skin_w_list).astype(np.float32)
@@ -290,11 +296,13 @@ def _parse_gltf_or_glb(
             _walk(root_idx, np.eye(4, dtype=np.float64))
 
     mesh_instances: list[tuple[int, NDArray[np.float64]]] = []
+    skinned_mesh_world_mat: NDArray[np.float64] | None = None
     for node_idx, node in enumerate(nodes):
         if node.mesh is not None:
-            mesh_instances.append(
-                (node.mesh, node_transforms.get(node_idx, np.eye(4, dtype=np.float64)))
-            )
+            wmat = node_transforms.get(node_idx, np.eye(4, dtype=np.float64))
+            mesh_instances.append((node.mesh, wmat))
+            if node.skin is not None and skinned_mesh_world_mat is None:
+                skinned_mesh_world_mat = wmat
     if not mesh_instances:
         for mesh_idx in range(len(gltf.meshes)):
             mesh_instances.append((mesh_idx, np.eye(4, dtype=np.float64)))
@@ -386,7 +394,14 @@ def _parse_gltf_or_glb(
     vertex_colors = np.vstack(all_colors).astype(np.uint8) if has_any_colors else None
     materials = _extract_gltf_materials(gltf)
     skeleton = (
-        _extract_gltf_skeleton(gltf, all_skin_idx, all_skin_w, extra_files)
+        _extract_gltf_skeleton(
+            gltf,
+            all_skin_idx,
+            all_skin_w,
+            extra_files,
+            mesh_world_mat=skinned_mesh_world_mat,
+            node_transforms=node_transforms,
+        )
         if has_any_skin
         else None
     )

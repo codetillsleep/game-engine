@@ -28,7 +28,12 @@ from gpu_worker.models import (
 from gpu_worker.observability import extract_trace_context
 from gpu_worker.tasks.inference import ObjectStore, point_cloud_to_tensor, select_device
 from meshcore.canonical import CanonicalMesh
-from meshcore.features import build_mesh_graph, build_point_cloud, compute_unit_bbox_transform
+from meshcore.features import (
+    apply_affine_points,
+    build_mesh_graph,
+    build_point_cloud,
+    compute_unit_bbox_transform,
+)
 from meshcore.serializers import deserialize_canonical_bytes
 from rigcore import (
     DEFORMATION_POSES_12,
@@ -379,9 +384,11 @@ def _run_registry_model_predictor(
         heads_arr = np.asarray([b.head for b in rig.bones], dtype=np.float64)
         tails_arr = np.asarray([b.tail for b in rig.bones], dtype=np.float64)
         rule_rolls = np.asarray([b.roll_deg for b in rig.bones], dtype=np.float64)
+        heads_n = apply_affine_points(heads_arr, pc.forward_transform)
+        tails_n = apply_affine_points(tails_arr, pc.forward_transform)
         bf, gf = extract_bone_roll_features(
-            heads_arr,
-            tails_arr,
+            heads_n,
+            tails_n,
             rule_rolls,
             points_xyz=pc.xyz,
             points_normals=pc.normals,

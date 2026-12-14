@@ -32,6 +32,10 @@ Per `AI_3D_PLATFORM.prd` Section 0 and Section 14, every dependency, dataset, an
 | Synthetic Golden Mesh Set (`tests/golden_meshes`) | Procedural Golden Test Fixtures | CC0-1.0 | Yes | Generated deterministically in-repo via `ml.dataset.golden` | P2-12 (2026-12-12) |
 | Synthetic Golden Characters Set (`tests/golden_characters`) | Procedural Golden Character Fixtures | CC0-1.0 | Yes | Generated deterministically in-repo via `ml.eval.golden_rig_regression` | P3-20 (2026-12-14) |
 | Synthetic Conformance Corpus (`tests/conformance_corpus`) | Procedural Conformance Fixtures | CC0-1.0 | Yes | Generated deterministically in-repo via `tests/conformance_corpus/generate_corpus.py` | P1-18 (2026-12-12) |
+| Quaternius Character Packs | Rigged Humanoid Corpus | CC0-1.0 | Yes | Public domain CC0-1.0 game-ready rigged characters (credit optional) | P3-30 (2026-12-14) |
+| KayKit Character Packs | Rigged Humanoid Corpus | CC0-1.0 | Yes | Public domain CC0-1.0 stylized rigged humanoids (credit optional) | P3-30 (2026-12-14) |
+| MakeHuman / MPFB2 Generated Characters | Rigged Humanoid Corpus | CC0-1.0 | Yes | CC0-1.0 exported character assets only; keep GPL addon scripts excluded from runtime repo | P3-30 (2026-12-14) |
+| Blender Studio Open Characters | Rigged Humanoid Corpus | CC-BY-4.0 | Yes | Standard CC-BY-4.0 attribution (`artist_id` tracked in `manifest.jsonl`) | P3-30 (2026-12-14) |
 
 ## Requires Legal Review Before Adoption (PRD Section 14)
 
