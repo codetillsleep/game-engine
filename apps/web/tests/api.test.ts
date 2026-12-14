@@ -4,9 +4,11 @@ import {
   createProject,
   getAssetClassification,
   getAssetLandmarks,
+  getRigEligibility,
   overrideAssetClassification,
   ProblemError,
   triggerAssetRepair,
+  updateConsent,
 } from "../src/lib/api";
 
 describe("buildProjectsQuery", () => {
@@ -201,5 +203,62 @@ describe("api client error and idempotency handling", () => {
     expect(overridden.is_user_override).toBe(true);
     const [, putInit] = fetchMock.mock.calls[2] as [string, RequestInit];
     expect(putInit.method).toBe("PUT");
+  });
+
+  it("queries rig eligibility and updates explicit opt-in consent state", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            eligible: true,
+            repairable: false,
+            status: "eligible",
+            effective_class: "humanoid",
+            class_confidence: 0.94,
+            is_ood: false,
+            readiness_score: 92,
+            readiness_grade: "ready",
+            pose: "t_pose",
+            pose_confidence: 0.91,
+            reasons: [],
+            warnings: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "consent-1",
+            org_id: "org-1",
+            user_id: "user-1",
+            scope: "rig_correction_capture",
+            granted: true,
+            policy_version: "2026-12-v1",
+            granted_at: "2026-12-14T00:00:00Z",
+            revoked_at: null,
+            updated_at: "2026-12-14T00:00:00Z",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const elig = await getRigEligibility("tok", "org-1", "asset-7", "v3");
+    expect(elig.eligible).toBe(true);
+    expect(elig.status).toBe("eligible");
+    expect((fetchMock.mock.calls[0] as [string])[0]).toContain(
+      "/assets/asset-7/rig-eligibility?version_id=v3",
+    );
+
+    const consent = await updateConsent("tok", "org-1", {
+      scope: "rig_correction_capture",
+      granted: true,
+    });
+    expect(consent.granted).toBe(true);
+    const [consentUrl, consentInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(consentUrl).toContain("/consents");
+    expect(consentInit.method).toBe("PUT");
   });
 });

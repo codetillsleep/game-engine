@@ -272,9 +272,9 @@ Fallback: low model confidence => classical path (landmark-fitted template + Ble
 - [x] P3-25 Rig versions, diff, revert (byte-identical); undo/redo >=50 steps
 - [x] P3-26 Confidence overlay: low-confidence joints/regions highlighted
 ### M8 Integration + closed beta
-- [ ] P3-27 Shadow mode (model path vs classical) -> promote on evidence; rollback <=15 min
-- [ ] P3-28 Eligibility gate: humanoid class conf >= threshold AND readiness >= threshold (or repairable); show reason if ineligible
-- [ ] P3-29 Opt-in correction capture -> QA queue (post-MVP); consents table enforced
+- [x] P3-27 Shadow mode (model path vs classical) -> promote on evidence; rollback <=15 min
+- [x] P3-28 Eligibility gate: humanoid class conf >= threshold AND readiness >= threshold (or repairable); show reason if ineligible
+- [x] P3-29 Opt-in correction capture -> QA queue (post-MVP); consents table enforced
 - [ ] P3-30 Closed beta w/ technical artists; final eval report + model cards
 
 POST-MVP (do not build now): stylized proportions, quadruped/creature, multi-mesh clothing, full brush painting, bone add/remove, template fitting.

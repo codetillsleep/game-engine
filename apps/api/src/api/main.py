@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.config import get_settings
-from api.errors import problem_response
+from api.errors import ProblemHTTPException, problem_response
 from api.modules.analysis.router import router as analysis_router
 from api.modules.assets.router import router as assets_router
 from api.modules.auth.orgs_router import router as orgs_router
@@ -19,6 +19,7 @@ from api.modules.auth.router import router as auth_router
 from api.modules.jobs.admin_router import router as admin_router
 from api.modules.jobs.router import router as jobs_router
 from api.modules.projects.router import router as projects_router
+from api.modules.rigs.router import router as rigs_router
 from api.observability import (
     configure_opentelemetry,
     configure_sentry,
@@ -69,6 +70,7 @@ def create_app() -> FastAPI:
     v1_router.include_router(analysis_router)
     v1_router.include_router(jobs_router)
     v1_router.include_router(admin_router)
+    v1_router.include_router(rigs_router)
     application.include_router(v1_router)
 
     @application.middleware("http")
@@ -82,6 +84,22 @@ def create_app() -> FastAPI:
         if trace_id is not None:
             response.headers["X-Trace-Id"] = trace_id
         return response
+
+    @application.exception_handler(ProblemHTTPException)
+    async def problem_http_exception_handler(
+        request: Request,
+        exc: ProblemHTTPException,
+    ) -> JSONResponse:
+        """Render domain ProblemHTTPException as RFC 9457 Problem Details."""
+        return problem_response(
+            status=exc.status_code,
+            title=exc.title,
+            detail=exc.detail,
+            type_uri=exc.type_uri,
+            instance=str(request.url.path),
+            trace_id=get_current_trace_id(),
+            extensions=exc.extensions,
+        )
 
     @application.exception_handler(StarletteHTTPException)
     async def http_exception_handler(

@@ -460,3 +460,96 @@ export function overrideAssetClassification(
     body: input,
   });
 }
+
+export interface EligibilityReasonOut {
+  code: string;
+  severity: "error" | "warn";
+  message: string;
+}
+
+export interface RigEligibilityOut {
+  eligible: boolean;
+  repairable: boolean;
+  status: "eligible" | "repair_required" | "ineligible";
+  effective_class: string | null;
+  class_confidence: number | null;
+  is_ood: boolean;
+  readiness_score: number | null;
+  readiness_grade: string | null;
+  pose: string | null;
+  pose_confidence: number | null;
+  reasons: EligibilityReasonOut[];
+  warnings: EligibilityReasonOut[];
+}
+
+export interface CreateRigResponse {
+  rig_id: string;
+  job_id: string;
+  status: string;
+  template: string;
+  rollout_mode: string;
+  eligibility: RigEligibilityOut;
+}
+
+export interface ConsentOut {
+  id: string;
+  org_id: string;
+  user_id: string;
+  scope: string;
+  granted: boolean;
+  policy_version: string;
+  granted_at: string | null;
+  revoked_at: string | null;
+  updated_at: string;
+}
+
+export function getRigEligibility(
+  token: string,
+  orgId: string,
+  assetId: string,
+  versionId?: string,
+): Promise<RigEligibilityOut> {
+  const qs = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+  return apiFetch<RigEligibilityOut>(`/assets/${assetId}/rig-eligibility${qs}`, {
+    token,
+    orgId,
+  });
+}
+
+export function createRigJob(
+  token: string,
+  orgId: string,
+  assetId: string,
+  input: {
+    version_id?: string;
+    template?: "H-Core" | "H-Full";
+    allow_repairable?: boolean;
+    allow_non_canonical_pose?: boolean;
+  },
+  idempotencyKey?: string,
+): Promise<CreateRigResponse> {
+  return apiFetch<CreateRigResponse>(`/assets/${assetId}/rigs`, {
+    method: "POST",
+    token,
+    orgId,
+    idempotencyKey,
+    body: input,
+  });
+}
+
+export function getConsents(token: string, orgId: string): Promise<ConsentOut[]> {
+  return apiFetch<ConsentOut[]>("/consents", { token, orgId });
+}
+
+export function updateConsent(
+  token: string,
+  orgId: string,
+  input: { scope: string; granted: boolean; policy_version?: string },
+): Promise<ConsentOut> {
+  return apiFetch<ConsentOut>("/consents", {
+    method: "PUT",
+    token,
+    orgId,
+    body: input,
+  });
+}

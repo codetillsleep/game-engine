@@ -81,6 +81,7 @@ export function RigWorkspace() {
     ];
   });
   const [compareFromId, setCompareFromId] = useState<string>("v1");
+  const [optInCorrectionCapture, setOptInCorrectionCapture] = useState<boolean>(false);
   const [banner, setBanner] = useState<string | null>(null);
 
   const loadNewCharacter = useCallback((obj: THREE.Object3D, title: string) => {
@@ -511,6 +512,44 @@ export function RigWorkspace() {
               })}
             </div>
           </div>
+
+          {/* M8 Closed Beta: Eligibility Gate & Explicit Opt-In Consent */}
+          <div className="border-t border-[#161619] bg-[#1b1b1f] p-3 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8e8e99]">
+                Closed Beta Gate
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                  rig.bones.length >= 24
+                    ? "bg-emerald-950 text-emerald-300"
+                    : "bg-amber-950 text-amber-300"
+                }`}
+              >
+                {rig.bones.length >= 24 ? "Validator Ready" : "Review Required"}
+              </span>
+            </div>
+            <label className="mt-2 flex cursor-pointer items-start gap-2 text-[10px] text-[#c7c7d1]">
+              <input
+                type="checkbox"
+                checked={optInCorrectionCapture}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setOptInCorrectionCapture(next);
+                  setBanner(
+                    next
+                      ? "Opted in: consented rig edits may enter the QA review queue."
+                      : "Opt-in disabled: your rig edits will never be used for training.",
+                  );
+                }}
+                className="mt-0.5 shrink-0 accent-sky-500"
+              />
+              <span>
+                Opt in to anonymized rig-correction QA capture (default OFF; edits are never used
+                for training without consent).
+              </span>
+            </label>
+          </div>
         </aside>
 
         {/* Center 3D Canvas */}
@@ -926,6 +965,44 @@ export function RigWorkspace() {
                 </div>
               </>
             )}
+          </div>
+
+          {/* M8 Closed Beta: Eligibility Gate & Explicit Opt-In Consent */}
+          <div className="border-t border-[#161619] bg-[#1b1b1f] p-3 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#8e8e99]">
+                Closed Beta Gate
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                  rig.bones.length >= 24
+                    ? "bg-emerald-950 text-emerald-300"
+                    : "bg-amber-950 text-amber-300"
+                }`}
+              >
+                {rig.bones.length >= 24 ? "Validator Ready" : "Review Required"}
+              </span>
+            </div>
+            <label className="mt-2 flex cursor-pointer items-start gap-2 text-[10px] text-[#c7c7d1]">
+              <input
+                type="checkbox"
+                checked={optInCorrectionCapture}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setOptInCorrectionCapture(next);
+                  setBanner(
+                    next
+                      ? "Opted in: consented rig edits may enter the QA review queue."
+                      : "Opt-in disabled: your rig edits will never be used for training.",
+                  );
+                }}
+                className="mt-0.5 shrink-0 accent-sky-500"
+              />
+              <span>
+                Opt in to anonymized rig-correction QA capture (default OFF; edits are never used
+                for training without consent).
+              </span>
+            </label>
           </div>
         </aside>
       </div>

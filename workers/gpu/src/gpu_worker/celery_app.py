@@ -15,7 +15,7 @@ celery_app = Celery(
     "gpu_worker",
     broker=broker_url,
     backend=broker_url,
-    include=["gpu_worker.tasks.inference"],
+    include=["gpu_worker.tasks.inference", "gpu_worker.tasks.rigging"],
 )
 celery_app.conf.update(
     task_default_queue="gpu",

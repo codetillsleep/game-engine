@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
+    # Phase 3 Rigging Rollout & Eligibility Gate (P3-27, P3-28)
+    rig_rollout_mode: str = "shadow"
+    rig_eligibility_min_humanoid_conf: float = 0.75
+    rig_eligibility_min_readiness_score: int = 70
+    rig_eligibility_min_repairable_score: int = 40
+
     @field_validator("auth_access_token_ttl_seconds")
     @classmethod
     def _validate_access_ttl(cls, value: int) -> int:

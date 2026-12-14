@@ -12,7 +12,8 @@ import api.modules.analysis.models
 import api.modules.assets.models
 import api.modules.auth.models
 import api.modules.jobs.models
-import api.modules.projects.models  # noqa: F401
+import api.modules.projects.models
+import api.modules.rigs.models  # noqa: F401
 from api.db import Base
 
 config = context.config

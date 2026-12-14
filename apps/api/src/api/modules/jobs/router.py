@@ -39,6 +39,13 @@ JOB_TASK_ROUTES: dict[str, tuple[str, str]] = {
     JobType.ANALYZE.value: ("cpu_worker.tasks.analyze_asset", "cpu"),
     JobType.REPAIR.value: ("cpu_worker.tasks.repair_asset", "cpu"),
     JobType.FBX_CONVERT.value: ("blender_worker.tasks.convert_fbx_to_glb", "blender"),
+    JobType.AUTO_RIG.value: ("gpu_worker.tasks.rigging.auto_rig_asset", "gpu"),
+    JobType.RIG_REWEIGHT.value: ("gpu_worker.tasks.rigging.reweight_rig", "gpu"),
+    JobType.RIG_DEFORMATION_TEST.value: (
+        "gpu_worker.tasks.rigging.run_rig_deformation_tests",
+        "gpu",
+    ),
+    JobType.RIG_EXPORT.value: ("gpu_worker.tasks.rigging.export_rig_asset", "gpu"),
 }
 
 

@@ -20,6 +20,10 @@ class JobType(StrEnum):
     ANALYZE = "analyze"
     REPAIR = "repair"
     FBX_CONVERT = "fbx_convert"
+    AUTO_RIG = "auto_rig"
+    RIG_REWEIGHT = "rig_reweight"
+    RIG_DEFORMATION_TEST = "rig_deformation_test"
+    RIG_EXPORT = "rig_export"
 
 
 class JobCreateRequest(BaseModel):
