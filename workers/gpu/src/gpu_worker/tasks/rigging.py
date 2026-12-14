@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -401,50 +402,276 @@ def _cluster_proxy_mesh_for_skin_inference(
     return proxy, chosen_inv
 
 
-def _snap_out_of_bounds_joints_to_volume(
-    rig: Rig,
-    vertices: NDArray[np.float32] | NDArray[np.float64],
-) -> Rig:
-    """Pull out-of-AABB predicted joints onto nearby mesh surface centroids."""
-    v64 = np.asarray(vertices, dtype=np.float64)
+def _project_joints_into_limb_interior(rig: Rig, mesh: CanonicalMesh) -> Rig:
+    """Center floating limb joints (elbows, knees, ankles, toes) inside actual mesh tubes."""
+    v64 = np.asarray(mesh.vertices, dtype=np.float64)
     if v64.shape[0] == 0:
         return rig
 
+    tri_centers: NDArray[np.float64] | None = None
+    f64: NDArray[np.float64] | None = None
+    faces32 = np.asarray(mesh.faces, dtype=np.int32)
+    raw_fn = np.asarray(mesh.face_normals, dtype=np.float64)
+    if (
+        faces32.ndim == 2
+        and faces32.shape[0] > 0
+        and faces32.shape[1] == 3
+        and raw_fn.shape == (faces32.shape[0], 3)
+    ):
+        fn_lens = np.linalg.norm(raw_fn, axis=1, keepdims=True)
+        valid_f = fn_lens[:, 0] > 1e-8
+        if bool(np.any(valid_f)):
+            vf = faces32[valid_f]
+            tri_centers = np.mean(v64[vf], axis=1)
+            f64 = raw_fn[valid_f] / fn_lens[valid_f]
+
     vmin = np.min(v64, axis=0)
     vmax = np.max(v64, axis=0)
-    k = min(16, int(v64.shape[0]))
+    diag = float(max(np.linalg.norm(vmax - vmin), 1e-3))
+    h_span = float(max(vmax[1] - vmin[1], 1e-3))
+
+    name_to_id = {b.name: idx for idx, b in enumerate(rig.bones)}
     heads = np.asarray([b.head for b in rig.bones], dtype=np.float64)
     tails = np.asarray([b.tail for b in rig.bones], dtype=np.float64)
     orig_heads = heads.copy()
-    name_to_id = {b.name: idx for idx, b in enumerate(rig.bones)}
+    cx = (
+        float(heads[name_to_id["hips"], 0])
+        if "hips" in name_to_id
+        else float(0.5 * (vmin[0] + vmax[0]))
+    )
 
-    changed = False
-    for idx, bone in enumerate(rig.bones):
-        h = heads[idx]
-        if not (bool(np.any(h < vmin)) or bool(np.any(h > vmax))):
-            continue
-        dists_sq = np.sum((v64 - h[None, :]) ** 2, axis=1)
-        nn_idx = np.argpartition(dists_sq, kth=k - 1)[:k]
-        snapped_h = np.mean(v64[nn_idx], axis=0)
+    def _is_outside_surface(pt: NDArray[np.float64]) -> bool:
+        if bool(np.any(pt < vmin)) or bool(np.any(pt > vmax)):
+            return True
+        if tri_centers is not None and f64 is not None:
+            f_dists_sq = np.sum((tri_centers - pt[None, :]) ** 2, axis=1)
+            best_f = int(np.argmin(f_dists_sq))
+            signed_dot = float(np.dot(tri_centers[best_f] - pt, f64[best_f]))
+            return signed_dot < -0.002 * diag
+        dists_sq = np.sum((v64 - pt[None, :]) ** 2, axis=1)
+        min_dist = math.sqrt(float(np.min(dists_sq)))
+        return min_dist > 0.18 * diag
 
-        vec = tails[idx] - h
-        vec_len = float(np.linalg.norm(vec))
-        if vec_len < 1e-3:
+    def _surface_pocket_centroid(
+        pt: NDArray[np.float64],
+        side_sign: int = 0,
+    ) -> NDArray[np.float64]:
+        pool = v64
+        if side_sign > 0:
+            sub = v64[v64[:, 0] > cx + 0.002 * diag]
+            if sub.shape[0] >= 4:
+                pool = sub
+        elif side_sign < 0:
+            sub = v64[v64[:, 0] < cx - 0.002 * diag]
+            if sub.shape[0] >= 4:
+                pool = sub
+
+        dists_sq = np.sum((pool - pt[None, :]) ** 2, axis=1)
+        p_near = pool[int(np.argmin(dists_sq))]
+        near_d = np.linalg.norm(pool - p_near[None, :], axis=1)
+        pocket = pool[near_d <= 0.045 * diag]
+        return np.mean(pocket, axis=0) if pocket.shape[0] >= 3 else p_near
+
+    def _move_head_keep_len(idx: int, new_h: NDArray[np.float64]) -> None:
+        vec = tails[idx] - heads[idx]
+        if float(np.linalg.norm(vec)) < 1e-3:
             vec = np.array([0.0, 1e-2, 0.0], dtype=np.float64)
-        heads[idx] = snapped_h
-        tails[idx] = snapped_h + vec
-
-        if bone.parent is not None and bone.parent in name_to_id:
-            p_idx = name_to_id[bone.parent]
+        heads[idx] = new_h
+        tails[idx] = new_h + vec
+        parent_name = rig.bones[idx].parent
+        if parent_name is not None and parent_name in name_to_id:
+            p_idx = name_to_id[parent_name]
             if (
                 float(np.linalg.norm(tails[p_idx] - orig_heads[idx])) <= 1e-4
-                and float(np.linalg.norm(snapped_h - heads[p_idx])) >= 1e-3
+                and float(np.linalg.norm(new_h - heads[p_idx])) >= 1e-3
             ):
-                tails[p_idx] = snapped_h
-        changed = True
+                tails[p_idx] = new_h
 
-    if not changed:
-        return rig
+    # Step A: Project out-of-surface anchor/core joints onto local tube centroids
+    anchor_bones: tuple[tuple[str, int], ...] = (
+        ("hips", 0),
+        ("chest", 0),
+        ("head", 0),
+        ("upper_arm_L", 1),
+        ("upper_arm_R", -1),
+        ("hand_L", 1),
+        ("hand_R", -1),
+        ("upper_leg_L", 1),
+        ("upper_leg_R", -1),
+    )
+    for b_name, side_sign in anchor_bones:
+        idx = name_to_id.get(b_name)
+        if idx is not None and _is_outside_surface(heads[idx]):
+            _move_head_keep_len(idx, _surface_pocket_centroid(heads[idx], side_sign=side_sign))
+
+    any_toe_outside = any(
+        (f"toe_{s}" in name_to_id) and _is_outside_surface(heads[name_to_id[f"toe_{s}"]])
+        for s in ("L", "R")
+    )
+
+    for side, s_sign in (("L", 1), ("R", -1)):
+        sh_idx = name_to_id.get(f"shoulder_{side}")
+        ua_idx = name_to_id.get(f"upper_arm_{side}")
+        la_idx = name_to_id.get(f"lower_arm_{side}")
+        ha_idx = name_to_id.get(f"hand_{side}")
+
+        if (
+            sh_idx is not None
+            and ua_idx is not None
+            and float(np.linalg.norm(heads[ua_idx] - heads[sh_idx])) >= 1e-3
+        ):
+            tails[sh_idx] = heads[ua_idx]
+
+        # Step B: Arm-corridor elbow centering when elbow floats outside arm volume
+        if (
+            ua_idx is not None
+            and la_idx is not None
+            and ha_idx is not None
+            and _is_outside_surface(heads[la_idx])
+        ):
+            arm_mask = v64[:, 0] > cx if s_sign > 0 else v64[:, 0] < cx
+            arm_pts = v64[arm_mask] if int(np.sum(arm_mask)) >= 8 else v64
+            s0 = heads[ua_idx]
+            s1 = heads[ha_idx]
+            seg = s1 - s0
+            seg_sq = float(np.dot(seg, seg))
+            if seg_sq > 1e-6:
+                t_arm = ((arm_pts - s0[None, :]) @ seg) / seg_sq
+                proj_arm = s0[None, :] + t_arm[:, None] * seg[None, :]
+                perp_arm = np.linalg.norm(arm_pts - proj_arm, axis=1)
+                e_mask = (t_arm >= 0.40) & (t_arm <= 0.60) & (perp_arm <= 0.085 * diag)
+                if int(np.sum(e_mask)) >= 4:
+                    heads[la_idx] = np.mean(arm_pts[e_mask], axis=0)
+                else:
+                    centroid = _surface_pocket_centroid(heads[la_idx], side_sign=s_sign)
+                    _move_head_keep_len(la_idx, centroid)
+            if float(np.linalg.norm(heads[la_idx] - heads[ua_idx])) >= 1e-3:
+                tails[ua_idx] = heads[la_idx]
+            if float(np.linalg.norm(heads[ha_idx] - heads[la_idx])) >= 1e-3:
+                tails[la_idx] = heads[ha_idx]
+
+        # Step C: Splayed-leg ankle, knee, and toe centering on limb tubes
+        ul_idx = name_to_id.get(f"upper_leg_{side}")
+        ll_idx = name_to_id.get(f"lower_leg_{side}")
+        ft_idx = name_to_id.get(f"foot_{side}")
+        to_idx = name_to_id.get(f"toe_{side}")
+
+        leg_mask = (
+            v64[:, 0] > cx + 0.005 * diag if s_sign > 0 else v64[:, 0] < cx - 0.005 * diag
+        )
+        leg_pts = v64[leg_mask] if int(np.sum(leg_mask)) >= 8 else v64
+
+        ankle_moved = False
+        if ul_idx is not None and ft_idx is not None:
+            y_lo = vmin[1] + 0.025 * h_span
+            y_hi = vmin[1] + 0.09 * h_span
+            band_mask = (leg_pts[:, 1] >= y_lo) & (leg_pts[:, 1] <= y_hi)
+            if int(np.sum(band_mask)) >= 4:
+                band_pts = leg_pts[band_mask]
+                ref_xz = 0.5 * (heads[ul_idx, [0, 2]] + heads[ft_idx, [0, 2]])
+                horiz_d = np.hypot(band_pts[:, 0] - ref_xz[0], band_pts[:, 2] - ref_xz[1])
+                near_band = band_pts[horiz_d <= 0.14 * diag]
+                ank_pts = near_band if near_band.shape[0] >= 4 else band_pts
+                band_x_span = float(np.max(ank_pts[:, 0]) - np.min(ank_pts[:, 0]))
+                ank_y = float(
+                    np.clip(heads[ft_idx, 1], vmin[1] + 0.035 * h_span, vmin[1] + 0.085 * h_span)
+                )
+                c_ank = np.array(
+                    [float(np.mean(ank_pts[:, 0])), ank_y, float(np.mean(ank_pts[:, 2]))],
+                    dtype=np.float64,
+                )
+                xz_dist = float(np.hypot(heads[ft_idx, 0] - c_ank[0], heads[ft_idx, 2] - c_ank[2]))
+                if _is_outside_surface(heads[ft_idx]) or (
+                    band_x_span <= 0.16 * diag and xz_dist > 0.015 * diag
+                ):
+                    heads[ft_idx] = c_ank
+                    ankle_moved = True
+
+        knee_moved = False
+        if (
+            ul_idx is not None
+            and ll_idx is not None
+            and ft_idx is not None
+            and _is_outside_surface(heads[ll_idx])
+        ):
+            h0 = heads[ul_idx]
+            f1 = heads[ft_idx]
+            leg_seg = f1 - h0
+            leg_sq = float(np.dot(leg_seg, leg_seg))
+            if leg_sq > 1e-6:
+                t_leg = ((leg_pts - h0[None, :]) @ leg_seg) / leg_sq
+                proj_leg = h0[None, :] + t_leg[:, None] * leg_seg[None, :]
+                perp_leg = np.linalg.norm(leg_pts - proj_leg, axis=1)
+                k_mask = (t_leg >= 0.42) & (t_leg <= 0.58) & (perp_leg <= 0.095 * diag)
+                if int(np.sum(k_mask)) >= 4:
+                    heads[ll_idx] = np.mean(leg_pts[k_mask], axis=0)
+                    knee_moved = True
+        if (
+            knee_moved
+            and ul_idx is not None
+            and ll_idx is not None
+            and float(np.linalg.norm(heads[ll_idx] - heads[ul_idx])) >= 1e-3
+        ):
+            tails[ul_idx] = heads[ll_idx]
+        if (
+            (ankle_moved or knee_moved)
+            and ll_idx is not None
+            and ft_idx is not None
+            and float(np.linalg.norm(heads[ft_idx] - heads[ll_idx])) >= 1e-3
+        ):
+            tails[ll_idx] = heads[ft_idx]
+
+        if ft_idx is not None and to_idx is not None and any_toe_outside:
+            toe_mask = (
+                (leg_pts[:, 1] <= vmin[1] + 0.055 * h_span)
+                & (leg_pts[:, 2] >= heads[ft_idx, 2] - 0.01 * diag)
+            )
+            if int(np.sum(toe_mask)) >= 4:
+                t_pts = leg_pts[toe_mask]
+                max_z = float(np.max(t_pts[:, 2]))
+                reach = max_z - float(heads[ft_idx, 2])
+                if reach >= 0.015 * diag:
+                    mean_x = float(np.mean(t_pts[:, 0]))
+                    heads[to_idx] = np.array(
+                        [mean_x, vmin[1] + 0.02 * h_span, heads[ft_idx, 2] + 0.52 * reach],
+                        dtype=np.float64,
+                    )
+                    toe_len = float(np.clip(0.35 * reach, 0.015 * h_span, 0.055 * h_span))
+                    tails[to_idx] = np.array(
+                        [mean_x, vmin[1] + 0.014 * h_span, heads[to_idx, 2] + toe_len],
+                        dtype=np.float64,
+                    )
+        if (
+            ft_idx is not None
+            and to_idx is not None
+            and (ankle_moved or any_toe_outside)
+            and float(np.linalg.norm(heads[to_idx] - heads[ft_idx])) >= 1e-3
+        ):
+            tails[ft_idx] = heads[to_idx]
+
+    # Bilateral leaf-bone tail length parity guard
+    for left_name, right_name in (("toe_L", "toe_R"), ("hand_L", "hand_R")):
+        l_idx = name_to_id.get(left_name)
+        r_idx = name_to_id.get(right_name)
+        if l_idx is None or r_idx is None:
+            continue
+        vec_l = tails[l_idx] - heads[l_idx]
+        vec_r = tails[r_idx] - heads[r_idx]
+        len_l = float(np.linalg.norm(vec_l))
+        len_r = float(np.linalg.norm(vec_r))
+        if (
+            len_l >= 1e-4
+            and len_r >= 1e-4
+            and max(len_l, len_r) / max(min(len_l, len_r), 1e-6) > 1.4
+        ):
+            target_len = 0.5 * (len_l + len_r)
+            tails[l_idx] = heads[l_idx] + (vec_l / len_l) * target_len
+            tails[r_idx] = heads[r_idx] + (vec_r / len_r) * target_len
+
+    # Step D: Guarantee non-degenerate bone lengths >= 1e-3 across all bones
+    for idx in range(len(rig.bones)):
+        if float(np.linalg.norm(tails[idx] - heads[idx])) < 1e-3:
+            tails[idx] = heads[idx] + np.array([0.0, 1e-2, 0.0], dtype=np.float64)
 
     return rig.model_copy(
         update={
@@ -462,6 +689,39 @@ def _snap_out_of_bounds_joints_to_volume(
             ]
         }
     )
+
+
+def _snap_out_of_bounds_joints_to_volume(
+    rig: Rig,
+    vertices: NDArray[np.float32] | NDArray[np.float64],
+) -> Rig:
+    """Compatibility wrapper forwarding to _project_joints_into_limb_interior."""
+    v32 = np.asarray(vertices, dtype=np.float32)
+    if v32.shape[0] == 0:
+        return rig
+    bmin = np.min(v32, axis=0)
+    bmax = np.max(v32, axis=0)
+    zeros_n = np.zeros((v32.shape[0], 3), dtype=np.float32)
+    dummy_faces = (
+        np.zeros((1, 3), dtype=np.int32)
+        if v32.shape[0] >= 3
+        else np.zeros((0, 3), dtype=np.int32)
+    )
+    dummy_mesh = CanonicalMesh(
+        vertices=v32,
+        faces=dummy_faces,
+        face_to_polygon=np.zeros((dummy_faces.shape[0],), dtype=np.int32),
+        vertex_normals=zeros_n,
+        face_normals=np.zeros((dummy_faces.shape[0], 3), dtype=np.float32),
+        transform_to_source=np.eye(4, dtype=np.float64),
+        meta=CanonicalMeta(
+            source_format="glb",
+            units="meters",
+            bbox_min=(float(bmin[0]), float(bmin[1]), float(bmin[2])),
+            bbox_max=(float(bmax[0]), float(bmax[1]), float(bmax[2])),
+        ),
+    )
+    return _project_joints_into_limb_interior(rig, dummy_mesh)
 
 
 def _run_registry_model_predictor(
@@ -526,7 +786,7 @@ def _run_registry_model_predictor(
         model_version=joint_entry.model_version,
         input_sha256=mesh.meta.sha256,
     )
-    rig = _snap_out_of_bounds_joints_to_volume(rig, mesh.vertices)
+    rig = _project_joints_into_limb_interior(rig, mesh)
     rig = apply_rule_based_rolls(rig)
 
     if roll_entry is not None:

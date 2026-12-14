@@ -188,7 +188,7 @@ def test_train_real_rig_suite_registers_and_runs_shadow_pipeline(tmp_path: Path)
         corpus_dir=corpus_dir,
         output_dir=out_dir,
         manifest_path=manifest_path,
-        joint_epochs=45,
+        joint_epochs=65,
         roll_epochs=8,
         skin_epochs=8,
         batch_size=4,
