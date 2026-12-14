@@ -12,7 +12,9 @@ import {
   diffRigVersions,
   type EditorRig,
   type EditorSkinWeights,
+  estimateInitialRigMarkers,
   fitInitialHCoreRig,
+  fitRigFromMarkers,
   FK_PRESET_POSES,
   type FkPoseMap,
   getAllowedParentNames,
@@ -24,11 +26,15 @@ import {
   renameRigBone,
   reparentRigBone,
   resolveSkinWeightsCached,
+  RIG_MARKER_SPECS,
   RigHistoryManager,
+  type RigMarkerId,
+  type RigMarkerSet,
   type RigVersionEntry,
   serializeRigCanonical,
   setRigBoneRoll,
   smoothRigWeights,
+  updateRigMarker,
   type Vec3,
 } from "@/lib/rigEditor";
 import {
@@ -37,7 +43,17 @@ import {
   parseLocalModelBuffer,
 } from "@/lib/viewport";
 
-type InspectorTab = "joints" | "pose" | "weights" | "versions";
+type InspectorTab = "markers" | "joints" | "pose" | "weights" | "versions";
+
+const DIAGRAM_MARKERS: Array<{ id: RigMarkerId; label: string; cx: number; cy: number; rx?: number }> = [
+  { id: "chin", label: "Chin", cx: 50, cy: 20 },
+  { id: "shoulder_L", label: "Shoulders", cx: 63, cy: 33, rx: 37 },
+  { id: "elbow_L", label: "Elbows", cx: 74, cy: 48, rx: 26 },
+  { id: "wrist_L", label: "Wrists", cx: 84, cy: 62, rx: 16 },
+  { id: "groin", label: "Groin", cx: 50, cy: 60 },
+  { id: "knee_L", label: "Knees", cx: 60, cy: 84, rx: 40 },
+  { id: "ankle_L", label: "Ankles", cx: 63, cy: 108, rx: 37 },
+];
 
 export function RigWorkspace() {
   const initialGroup = useMemo(() => createDefaultDemoHumanoidGroup(), []);
@@ -56,6 +72,8 @@ export function RigWorkspace() {
 
   const [mode, setMode] = useState<RigEditorMode>("edit");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("joints");
+  const [markers, setMarkers] = useState<RigMarkerSet>(() => estimateInitialRigMarkers(initialGroup));
+  const [selectedMarkerId, setSelectedMarkerId] = useState<RigMarkerId>("chin");
   const [selectedBoneName, setSelectedBoneName] = useState<string>("upper_arm_L");
   const [selectedEndpoint, setSelectedEndpoint] = useState<"head" | "tail">("head");
   const [mirrorSymmetry, setMirrorSymmetry] = useState<boolean>(true);
@@ -84,35 +102,47 @@ export function RigWorkspace() {
   const [optInCorrectionCapture, setOptInCorrectionCapture] = useState<boolean>(false);
   const [banner, setBanner] = useState<string | null>(null);
 
-  const loadNewCharacter = useCallback((obj: THREE.Object3D, title: string) => {
-    const nextCached = buildCachedRigMesh(obj);
-    const nextRig = fitInitialHCoreRig(obj);
-    const solved = resolveSkinWeightsCached(nextCached, nextRig);
-    const canon = serializeRigCanonical(nextRig, solved.weights);
+  const loadNewCharacter = useCallback(
+    (obj: THREE.Object3D, title: string, enterMarkersMode = false) => {
+      const nextCached = buildCachedRigMesh(obj);
+      const nextMarkers = estimateInitialRigMarkers(obj);
+      const nextRig = fitRigFromMarkers(nextMarkers, obj);
+      const solved = resolveSkinWeightsCached(nextCached, nextRig);
+      const canon = serializeRigCanonical(nextRig, solved.weights);
 
-    setSourceObject(obj);
-    setModelTitle(title);
-    setRig(nextRig);
-    setWeights(solved.weights);
-    setReweightMs(solved.elapsedMs);
-    setPoseRotations({});
-    setSelectedBoneName("upper_arm_L");
-    setRenameDraft("upper_arm_L");
-    historyRef.current.reset({ rig: nextRig, weights: solved.weights });
-    setHistoryTick((t) => t + 1);
-    setVersions([
-      {
-        versionId: "v1",
-        createdAt: new Date().toISOString(),
-        note: `Loaded ${title}`,
-        rig: nextRig,
-        weights: solved.weights,
-        serializedCanonical: canon,
-        hashSha: computeTextHash(canon),
-      },
-    ]);
-    setCompareFromId("v1");
-  }, []);
+      setSourceObject(obj);
+      setModelTitle(title);
+      setMarkers(nextMarkers);
+      setSelectedMarkerId("chin");
+      setRig(nextRig);
+      setWeights(solved.weights);
+      setReweightMs(solved.elapsedMs);
+      setPoseRotations({});
+      setSelectedBoneName("upper_arm_L");
+      setRenameDraft("upper_arm_L");
+      if (enterMarkersMode) {
+        setMode("markers");
+        setInspectorTab("markers");
+        setShowHeatmap(false);
+        setConfidenceOverlay(false);
+      }
+      historyRef.current.reset({ rig: nextRig, weights: solved.weights });
+      setHistoryTick((t) => t + 1);
+      setVersions([
+        {
+          versionId: "v1",
+          createdAt: new Date().toISOString(),
+          note: `Loaded ${title}`,
+          rig: nextRig,
+          weights: solved.weights,
+          serializedCanonical: canon,
+          hashSha: computeTextHash(canon),
+        },
+      ]);
+      setCompareFromId("v1");
+    },
+    [],
+  );
 
   // Load previously uploaded active model from /viewer or /annotate seamlessly
   useEffect(() => {
@@ -120,13 +150,19 @@ export function RigWorkspace() {
     void loadActiveModelAsync().then((rec) => {
       if (cancelled || !rec) return;
       if (rec.cachedObject) {
-        loadNewCharacter(cloneThreeObject(rec.cachedObject), rec.filename);
+        loadNewCharacter(cloneThreeObject(rec.cachedObject), rec.filename, true);
+        setBanner(
+          `Place or verify Mixamo-style markers on ${rec.filename}, then click Auto-Rig Character.`,
+        );
         return;
       }
       if (rec.buffer) {
         void parseLocalModelBuffer(rec.buffer, rec.filename).then((parsed) => {
           if (!cancelled) {
-            loadNewCharacter(parsed.root, rec.filename);
+            loadNewCharacter(parsed.root, rec.filename, true);
+            setBanner(
+              `Place or verify Mixamo-style markers on ${rec.filename}, then click Auto-Rig Character.`,
+            );
           }
         });
       }
@@ -227,12 +263,42 @@ export function RigWorkspace() {
         cachedObject: parsed.root,
         updatedAt: Date.now(),
       });
-      loadNewCharacter(parsed.root, file.name);
-      setBanner(`Loaded ${file.name} into Rig Editor.`);
+      loadNewCharacter(parsed.root, file.name, true);
+      setBanner(
+        `Loaded ${file.name}. Drag the Chin/Shoulders/Elbows/Wrists/Groin/Knees/Ankles rings, then click Auto-Rig Character.`,
+      );
     } catch (err) {
       setBanner(err instanceof Error ? err.message : "Failed to parse 3D file.");
     }
   }
+
+  const handleAutoRigFromMarkers = useCallback(() => {
+    const fittedRig = fitRigFromMarkers(markers, sourceObject);
+    const solved = resolveSkinWeightsCached(cachedMesh, fittedRig);
+    commitSnapshot(fittedRig, solved.weights);
+    setReweightMs(solved.elapsedMs);
+    setPoseRotations({});
+    const canon = serializeRigCanonical(fittedRig, solved.weights);
+    const nextId = `v${versions.length + 1}`;
+    setVersions((prev) => [
+      ...prev,
+      {
+        versionId: nextId,
+        createdAt: new Date().toISOString(),
+        note: "Auto-Rig from Markers",
+        rig: fittedRig,
+        weights: solved.weights,
+        serializedCanonical: canon,
+        hashSha: computeTextHash(canon),
+      },
+    ]);
+    setMode("edit");
+    setInspectorTab("joints");
+    setShowSkeleton(true);
+    setBanner(
+      `Auto-rigged ${fittedRig.bones.length} H-Core bones from markers & solved skin weights in ${solved.elapsedMs.toFixed(1)} ms.`,
+    );
+  }, [markers, sourceObject, cachedMesh, commitSnapshot, versions.length]);
 
   function handleSaveVersion() {
     const canon = serializeRigCanonical(rig, weights);
@@ -338,6 +404,7 @@ export function RigWorkspace() {
         <div className="flex items-center gap-1 rounded bg-[#252529] p-0.5 text-[11px]">
           {(
             [
+              ["markers", "Place Markers", "markers"],
               ["edit", "Edit Joints", "joints"],
               ["pose", "FK Pose", "pose"],
               ["weights", "Weights", "weights"],
@@ -350,9 +417,7 @@ export function RigWorkspace() {
                 setMode(m);
                 setInspectorTab(tab);
                 if (m === "weights") setShowHeatmap(true);
-                if (m === "pose" && Object.keys(poseRotations).length === 0) {
-                  setPoseRotations({});
-                }
+                if (m === "markers") setPoseRotations({});
               }}
               className={`rounded px-2.5 py-1 font-medium ${
                 mode === m ? "bg-[#4772b3] text-white" : "text-[#bdbdc7] hover:text-white"
@@ -562,6 +627,8 @@ export function RigWorkspace() {
               weights={weights}
               poseRotations={poseRotations}
               mode={mode}
+              markers={markers}
+              selectedMarkerId={selectedMarkerId}
               selectedBoneName={selectedBoneName}
               selectedEndpoint={selectedEndpoint}
               showSkeleton={showSkeleton}
@@ -569,6 +636,15 @@ export function RigWorkspace() {
               confidenceOverlay={confidenceOverlay}
               confidenceThreshold={confidenceThreshold}
               onSelectBone={setSelectedBoneName}
+              onSelectMarker={setSelectedMarkerId}
+              onMoveMarker={(id, pos) =>
+                setMarkers((prev) =>
+                  updateRigMarker(prev, id, pos, {
+                    mirrorSymmetry,
+                    centerX: prev.groin[0],
+                  }),
+                )
+              }
               onDragJointPreview={(pos) =>
                 setRig((prev) =>
                   moveRigJoint(prev, selectedBoneName, selectedEndpoint, pos, { mirrorSymmetry }),
@@ -586,9 +662,10 @@ export function RigWorkspace() {
 
         {/* Right Tabbed Rig Tools Panel */}
         <aside className="flex w-80 shrink-0 flex-col border-l border-[#111] bg-[#212125]">
-          <div className="grid grid-cols-4 border-b border-[#161619] bg-[#1c1c20] text-[11px]">
+          <div className="grid grid-cols-5 border-b border-[#161619] bg-[#1c1c20] text-[10px]">
             {(
               [
+                ["markers", "Markers"],
                 ["joints", "Joints"],
                 ["pose", "FK Pose"],
                 ["weights", "Weights"],
@@ -598,7 +675,16 @@ export function RigWorkspace() {
               <button
                 key={t}
                 type="button"
-                onClick={() => setInspectorTab(t)}
+                onClick={() => {
+                  setInspectorTab(t);
+                  if (t === "markers") setMode("markers");
+                  else if (t === "joints") setMode("edit");
+                  else if (t === "pose") setMode("pose");
+                  else if (t === "weights") {
+                    setMode("weights");
+                    setShowHeatmap(true);
+                  }
+                }}
                 className={`py-2 font-medium ${
                   inspectorTab === t
                     ? "border-b-2 border-sky-400 text-white"
@@ -611,6 +697,135 @@ export function RigWorkspace() {
           </div>
 
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+            {inspectorTab === "markers" && (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white">Mixamo Marker Guide</span>
+                  <label className="flex items-center gap-1.5 text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={mirrorSymmetry}
+                      onChange={(e) => setMirrorSymmetry(e.target.checked)}
+                    />
+                    Symmetry
+                  </label>
+                </div>
+
+                {/* Inline SVG Silhouette Diagram */}
+                <div className="flex items-center justify-between gap-2 rounded border border-[#2f2f36] bg-[#17171a] p-2">
+                  <svg viewBox="0 0 100 120" className="h-36 w-28 shrink-0">
+                    {/* Silhouette */}
+                    <circle cx="50" cy="12" r="8" fill="#2c2c34" />
+                    <path
+                      d="M44 21 L56 21 L63 32 L87 63 L82 66 L61 42 L58 63 L65 110 L58 110 L50 67 L42 110 L35 110 L42 63 L39 42 L18 66 L13 63 L37 32 Z"
+                      fill="#2c2c34"
+                    />
+                    {DIAGRAM_MARKERS.map((dm) => {
+                      const spec = RIG_MARKER_SPECS.find((s) => s.id === dm.id);
+                      const color = spec?.color ?? "#38bdf8";
+                      const active =
+                        selectedMarkerId === dm.id ||
+                        (spec?.mirroredId && selectedMarkerId === spec.mirroredId);
+                      return (
+                        <g
+                          key={dm.id}
+                          onClick={() => setSelectedMarkerId(dm.id)}
+                          className="cursor-pointer"
+                        >
+                          <circle
+                            cx={dm.cx}
+                            cy={dm.cy}
+                            r={active ? 4.4 : 3.2}
+                            fill="none"
+                            stroke={active ? "#ffffff" : color}
+                            strokeWidth={active ? 1.8 : 1.4}
+                          />
+                          <circle cx={dm.cx} cy={dm.cy} r={1.8} fill={color} />
+                          {dm.rx !== undefined && (
+                            <>
+                              <circle
+                                cx={dm.rx}
+                                cy={dm.cy}
+                                r={active ? 4.4 : 3.2}
+                                fill="none"
+                                stroke={active ? "#ffffff" : color}
+                                strokeWidth={active ? 1.8 : 1.4}
+                              />
+                              <circle cx={dm.rx} cy={dm.cy} r={1.8} fill={color} />
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+                  </svg>
+
+                  <div className="flex-1 space-y-1 text-[10px] text-[#c7c7d1]">
+                    <div className="font-semibold text-white">Drag Rings on Mesh</div>
+                    <p className="leading-relaxed text-[#9b9ba6]">
+                      Grab any color ring directly in the 3D viewport. Snaps automatically to the
+                      interior centerline.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMarkers(estimateInitialRigMarkers(sourceObject));
+                        setBanner("Reset markers to automatic mesh estimate.");
+                      }}
+                      className="w-full rounded bg-[#2d2d35] py-1 text-[10px] hover:bg-[#3a3a45]"
+                    >
+                      Reset Auto-Markers
+                    </button>
+                  </div>
+                </div>
+
+                {/* Clickable Marker List */}
+                <div className="space-y-1">
+                  {RIG_MARKER_SPECS.filter((s) => s.side !== "R").map((spec) => {
+                    const pos = markers[spec.id];
+                    const isActive =
+                      selectedMarkerId === spec.id ||
+                      (spec.mirroredId !== null && selectedMarkerId === spec.mirroredId);
+                    return (
+                      <button
+                        key={spec.id}
+                        type="button"
+                        onClick={() => setSelectedMarkerId(spec.id)}
+                        className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] ${
+                          isActive
+                            ? "border border-sky-500/60 bg-[#283549] text-white"
+                            : "bg-[#1a1a1e] text-[#c7c7d1] hover:bg-[#24242a]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/40"
+                            style={{ backgroundColor: spec.color }}
+                          />
+                          <div>
+                            <div className="font-medium leading-tight">
+                              {spec.mirroredId ? `${spec.label.replace(" (L)", "")} (L / R)` : spec.label}
+                            </div>
+                            <div className="text-[9px] text-[#8e8e99]">{spec.hint}</div>
+                          </div>
+                        </div>
+                        <span className="font-mono text-[9px] text-[#8e8e99]">
+                          y={pos[1].toFixed(2)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAutoRigFromMarkers}
+                  className="w-full rounded bg-emerald-600 py-2 text-[11px] font-semibold text-white shadow hover:bg-emerald-500"
+                >
+                  Auto-Rig Character →
+                </button>
+              </>
+            )}
+
             {inspectorTab === "joints" && selectedBone && (
               <>
                 <div className="flex items-center justify-between">

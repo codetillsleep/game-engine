@@ -1,3 +1,4 @@
+import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
   buildCachedRigMesh,
@@ -5,8 +6,10 @@ import {
   computeTextHash,
   computeWeightHeatmapColors,
   diffRigVersions,
+  estimateInitialRigMarkers,
   evaluateFkPose,
   fitInitialHCoreRig,
+  fitRigFromMarkers,
   getAllowedParentNames,
   getLowConfidenceBones,
   MAX_UNDO_STEPS,
@@ -16,10 +19,12 @@ import {
   renameRigBone,
   reparentRigBone,
   resolveSkinWeightsCached,
+  RIG_MARKER_SPECS,
   RigHistoryManager,
   serializeRigCanonical,
   setRigBoneRoll,
   smoothRigWeights,
+  updateRigMarker,
 } from "../src/lib/rigEditor";
 import { createDefaultDemoHumanoidGroup } from "../src/lib/viewport";
 
@@ -272,5 +277,49 @@ describe("rigEditor P3-21..P3-26 engine", () => {
       }
     }
     expect(foundLowVertex).toBe(true);
+  });
+
+  it("estimates Mixamo markers accurately on A-pose splayed-leg humanoids and mirrors marker edits", () => {
+    // Build synthetic sculpted A-pose character with 40-deg sloped arms & outward splayed legs
+    const group = new THREE.Group();
+    const addPart = (
+      geo: THREE.BufferGeometry,
+      pos: [number, number, number],
+      rotZ = 0,
+    ) => {
+      const m = new THREE.Mesh(geo);
+      m.position.set(pos[0], pos[1], pos[2]);
+      m.rotation.z = rotZ;
+      group.add(m);
+    };
+    addPart(new THREE.BoxGeometry(0.32, 0.56, 0.2), [0, 1.18, 0]); // Torso (y: 0.90..1.46)
+    addPart(new THREE.SphereGeometry(0.12, 16, 12), [0, 1.60, 0.01]); // Head (top 1.72)
+    // Arms sloped down ~40 deg from shoulders (x=±0.16, y=1.39) -> hands at (x=±0.54, y=1.06)
+    addPart(new THREE.CylinderGeometry(0.05, 0.04, 0.56, 12, 6), [0.35, 1.22, 0], 0.92);
+    addPart(new THREE.CylinderGeometry(0.05, 0.04, 0.56, 12, 6), [-0.35, 1.22, 0], -0.92);
+    // Legs splayed outward: hips x=±0.11 y=0.86 -> ankles x=±0.24 y=0.04
+    addPart(new THREE.CylinderGeometry(0.075, 0.055, 0.86, 12, 6), [0.175, 0.43, 0], 0.16);
+    addPart(new THREE.CylinderGeometry(0.075, 0.055, 0.86, 12, 6), [-0.175, 0.43, 0], -0.16);
+
+    const markers = estimateInitialRigMarkers(group);
+    expect(RIG_MARKER_SPECS).toHaveLength(12);
+    expect(markers.shoulder_L[1]).toBeGreaterThan(1.32);
+    expect(markers.elbow_L[1]).toBeLessThan(markers.shoulder_L[1]);
+    expect(markers.wrist_L[1]).toBeLessThan(markers.elbow_L[1]);
+    // Splayed legs: ankle sits farther outward than knee, knee farther than groin
+    expect(markers.knee_L[0]).toBeGreaterThan(0.12);
+    expect(markers.ankle_L[0]).toBeGreaterThan(markers.knee_L[0]);
+
+    // Mirror edit updates both sides symmetrically across groin X
+    const moved = updateRigMarker(markers, "wrist_L", [0.62, 1.12, 0.04], {
+      mirrorSymmetry: true,
+    });
+    expect(moved.wrist_R[0]).toBeCloseTo(2 * markers.groin[0] - 0.62, 5);
+    expect(moved.wrist_R[1]).toBeCloseTo(1.12, 5);
+
+    const rig = fitRigFromMarkers(moved, group);
+    expect(rig.bones).toHaveLength(24);
+    const upperLegL = rig.bones.find((b) => b.name === "upper_leg_L");
+    expect(upperLegL?.tail[0] ?? 0).toBeCloseTo(moved.knee_L[0], 5);
   });
 });

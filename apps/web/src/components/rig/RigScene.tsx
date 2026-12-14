@@ -4,6 +4,7 @@ import {
   GizmoHelper,
   GizmoViewport,
   Grid,
+  Line,
   OrbitControls,
   PerspectiveCamera,
   TransformControls,
@@ -19,11 +20,14 @@ import {
   type EditorSkinWeights,
   evaluateFkPose,
   type FkPoseMap,
+  RIG_MARKER_SPECS,
+  type RigMarkerId,
+  type RigMarkerSet,
   type Vec3,
 } from "@/lib/rigEditor";
 import { BLENDER_ORBIT_CONFIG, cloneThreeObject } from "@/lib/viewport";
 
-export type RigEditorMode = "edit" | "pose" | "weights";
+export type RigEditorMode = "markers" | "edit" | "pose" | "weights";
 
 interface RigSceneProps {
   sourceObject: THREE.Object3D;
@@ -32,6 +36,8 @@ interface RigSceneProps {
   weights: EditorSkinWeights;
   poseRotations: FkPoseMap;
   mode: RigEditorMode;
+  markers?: RigMarkerSet;
+  selectedMarkerId?: RigMarkerId;
   selectedBoneName: string;
   selectedEndpoint: "head" | "tail";
   showSkeleton: boolean;
@@ -39,6 +45,8 @@ interface RigSceneProps {
   confidenceOverlay: boolean;
   confidenceThreshold: number;
   onSelectBone: (boneName: string) => void;
+  onSelectMarker?: (id: RigMarkerId) => void;
+  onMoveMarker?: (id: RigMarkerId, pos: Vec3) => void;
   onDragJointPreview: (pos: Vec3) => void;
   onDragJointCommit: (pos: Vec3) => void;
 }
@@ -107,6 +115,8 @@ export function RigScene({
   weights,
   poseRotations,
   mode,
+  markers,
+  selectedMarkerId,
   selectedBoneName,
   selectedEndpoint,
   showSkeleton,
@@ -114,13 +124,18 @@ export function RigScene({
   confidenceOverlay,
   confidenceThreshold,
   onSelectBone,
+  onSelectMarker,
+  onMoveMarker,
   onDragJointPreview,
   onDragJointCommit,
 }: RigSceneProps) {
-  const { camera } = useThree();
+  const { camera, gl } = useThree();
   const orbitRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const [gizmoProxy, setGizmoProxy] = useState<THREE.Group | null>(null);
   const [draggingGizmo, setDraggingGizmo] = useState(false);
+  const [draggingMarkerId, setDraggingMarkerId] = useState<RigMarkerId | null>(null);
+  const dragPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0));
+  const raycasterRef = useRef<THREE.Raycaster>(new THREE.Raycaster());
 
   const boneGeometry = useMemo(() => createOctahedralBoneGeometry(), []);
   const boneEdgesGeometry = useMemo(() => new THREE.EdgesGeometry(boneGeometry), [boneGeometry]);
@@ -152,20 +167,69 @@ export function RigScene({
     };
   }, [displayObject]);
 
-  // Center camera cleanly on loaded character bbox
+  // Center camera cleanly on loaded character bbox (straight Front View in markers mode)
   useEffect(() => {
     const center = new THREE.Vector3(
       0.5 * (cachedMesh.bboxMin[0] + cachedMesh.bboxMax[0]),
       0.5 * (cachedMesh.bboxMin[1] + cachedMesh.bboxMax[1]),
       0.5 * (cachedMesh.bboxMin[2] + cachedMesh.bboxMax[2]),
     );
-    const dist = Math.max(cachedMesh.bboxDiag * 1.45, 1.5);
-    camera.position.set(center.x + dist * 0.35, center.y + dist * 0.2, center.z + dist);
+    const dist = Math.max(cachedMesh.bboxDiag * 1.42, 1.5);
+    if (mode === "markers") {
+      camera.position.set(center.x, center.y + dist * 0.04, center.z + dist);
+    } else {
+      camera.position.set(center.x + dist * 0.35, center.y + dist * 0.2, center.z + dist);
+    }
     if (orbitRef.current) {
       orbitRef.current.target.copy(center);
       orbitRef.current.update();
     }
-  }, [cachedMesh, camera]);
+  }, [cachedMesh, camera, mode]);
+
+  // Direct screen-to-mesh interior midpoint dragging for Mixamo-style markers
+  useEffect(() => {
+    if (!draggingMarkerId || !onMoveMarker) return;
+    const dom = gl.domElement;
+    const ndc = new THREE.Vector2();
+    const hitTmp = new THREE.Vector3();
+    const maxChord = Math.max(cachedMesh.bboxDiag * 0.42, 0.35);
+
+    const handleMove = (ev: PointerEvent) => {
+      const rect = dom.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      ndc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+
+      const rc = raycasterRef.current;
+      rc.setFromCamera(ndc, camera);
+      const hits = rc.intersectObject(displayObject, true);
+      const h0 = hits[0];
+      const h1 = hits[1];
+      if (h0 && h1 && h0.point.distanceTo(h1.point) <= maxChord) {
+        hitTmp.copy(h0.point).add(h1.point).multiplyScalar(0.5);
+        onMoveMarker(draggingMarkerId, [hitTmp.x, hitTmp.y, hitTmp.z]);
+        return;
+      }
+      if (h0) {
+        onMoveMarker(draggingMarkerId, [h0.point.x, h0.point.y, h0.point.z]);
+        return;
+      }
+      if (rc.ray.intersectPlane(dragPlaneRef.current, hitTmp)) {
+        onMoveMarker(draggingMarkerId, [hitTmp.x, hitTmp.y, hitTmp.z]);
+      }
+    };
+
+    const handleUp = () => {
+      setDraggingMarkerId(null);
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+    };
+  }, [draggingMarkerId, onMoveMarker, gl, camera, displayObject, cachedMesh.bboxDiag]);
 
   const fkResult = useMemo(
     () => evaluateFkPose(cachedMesh, rig, weights, poseRotations),
@@ -254,7 +318,7 @@ export function RigScene({
 
       <OrbitControls
         ref={orbitRef}
-        enabled={!draggingGizmo}
+        enabled={!draggingGizmo && draggingMarkerId === null}
         enableDamping
         dampingFactor={BLENDER_ORBIT_CONFIG.dampingFactor}
         rotateSpeed={BLENDER_ORBIT_CONFIG.rotateSpeed}
@@ -276,7 +340,91 @@ export function RigScene({
 
       <primitive object={displayObject} />
 
-      {showSkeleton && (
+      {/* Mixamo-Style Interactive Marker Placement Overlay */}
+      {mode === "markers" && markers && (
+        <group renderOrder={20}>
+          {/* Vertical center symmetry axis */}
+          <Line
+            points={[
+              [markers.groin[0], cachedMesh.bboxMin[1], markers.groin[2]],
+              [markers.groin[0], cachedMesh.bboxMax[1] + cachedMesh.bboxDiag * 0.04, markers.groin[2]],
+            ]}
+            color="#38bdf8"
+            lineWidth={1}
+            dashed
+            dashSize={0.04}
+            gapSize={0.03}
+            transparent
+            opacity={0.45}
+            depthTest={false}
+          />
+          {/* Live stick preview linking markers */}
+          {(
+            [
+              [markers.groin, markers.chin],
+              [markers.chin, markers.shoulder_L],
+              [markers.chin, markers.shoulder_R],
+              [markers.shoulder_L, markers.elbow_L],
+              [markers.elbow_L, markers.wrist_L],
+              [markers.shoulder_R, markers.elbow_R],
+              [markers.elbow_R, markers.wrist_R],
+              [markers.groin, markers.knee_L],
+              [markers.knee_L, markers.ankle_L],
+              [markers.groin, markers.knee_R],
+              [markers.knee_R, markers.ankle_R],
+            ] as const
+          ).map(([a, b], idx) => (
+            <Line
+              key={idx}
+              points={[a, b]}
+              color="#94a3b8"
+              lineWidth={1.5}
+              transparent
+              opacity={0.55}
+              depthTest={false}
+            />
+          ))}
+
+          {RIG_MARKER_SPECS.map((spec) => {
+            const pos = markers[spec.id];
+            const isSel = selectedMarkerId === spec.id || draggingMarkerId === spec.id;
+            const ringR = Math.min(Math.max(cachedMesh.bboxDiag * 0.017, 0.018), 0.042);
+            return (
+              <group
+                key={spec.id}
+                position={pos}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onSelectMarker?.(spec.id);
+                  const camDir = new THREE.Vector3();
+                  camera.getWorldDirection(camDir);
+                  dragPlaneRef.current.setFromNormalAndCoplanarPoint(
+                    camDir,
+                    new THREE.Vector3(pos[0], pos[1], pos[2]),
+                  );
+                  setDraggingMarkerId(spec.id);
+                }}
+              >
+                <mesh>
+                  <sphereGeometry args={[isSel ? ringR * 0.55 : ringR * 0.42, 16, 16]} />
+                  <meshBasicMaterial color={spec.color} depthTest={false} />
+                </mesh>
+                <mesh>
+                  <torusGeometry args={[ringR, ringR * (isSel ? 0.24 : 0.16), 12, 28]} />
+                  <meshBasicMaterial
+                    color={isSel ? "#ffffff" : spec.color}
+                    depthTest={false}
+                    transparent
+                    opacity={isSel ? 1.0 : 0.9}
+                  />
+                </mesh>
+              </group>
+            );
+          })}
+        </group>
+      )}
+
+      {showSkeleton && mode !== "markers" && (
         <group renderOrder={10}>
           {rig.bones.map((bone, idx) => {
             const h = fkResult.posedHeads[idx] ?? bone.head;

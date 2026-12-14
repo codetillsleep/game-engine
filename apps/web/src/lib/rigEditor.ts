@@ -5,6 +5,130 @@ export type BoneSide = "C" | "L" | "R";
 export type WeightMirrorDirection = "L_to_R" | "R_to_L";
 export type FkPoseMap = Record<string, Vec3>;
 
+export type RigMarkerId =
+  | "chin"
+  | "groin"
+  | "shoulder_L"
+  | "shoulder_R"
+  | "elbow_L"
+  | "elbow_R"
+  | "wrist_L"
+  | "wrist_R"
+  | "knee_L"
+  | "knee_R"
+  | "ankle_L"
+  | "ankle_R";
+
+export interface RigMarkerSpec {
+  id: RigMarkerId;
+  label: string;
+  color: string;
+  side: BoneSide;
+  mirroredId: RigMarkerId | null;
+  hint: string;
+}
+
+export type RigMarkerSet = Record<RigMarkerId, Vec3>;
+
+export const RIG_MARKER_SPECS: readonly RigMarkerSpec[] = [
+  {
+    id: "chin",
+    label: "Chin",
+    color: "#14b8a6",
+    side: "C",
+    mirroredId: null,
+    hint: "Bottom center of the chin / jawline",
+  },
+  {
+    id: "shoulder_L",
+    label: "Shoulder (L)",
+    color: "#3b82f6",
+    side: "L",
+    mirroredId: "shoulder_R",
+    hint: "Outer deltoid / upper-arm pivot",
+  },
+  {
+    id: "shoulder_R",
+    label: "Shoulder (R)",
+    color: "#3b82f6",
+    side: "R",
+    mirroredId: "shoulder_L",
+    hint: "Outer deltoid / upper-arm pivot",
+  },
+  {
+    id: "elbow_L",
+    label: "Elbow (L)",
+    color: "#a855f7",
+    side: "L",
+    mirroredId: "elbow_R",
+    hint: "Mid-arm elbow bend center",
+  },
+  {
+    id: "elbow_R",
+    label: "Elbow (R)",
+    color: "#a855f7",
+    side: "R",
+    mirroredId: "elbow_L",
+    hint: "Mid-arm elbow bend center",
+  },
+  {
+    id: "wrist_L",
+    label: "Wrist (L)",
+    color: "#f59e0b",
+    side: "L",
+    mirroredId: "wrist_R",
+    hint: "Narrow wrist crease before the hand",
+  },
+  {
+    id: "wrist_R",
+    label: "Wrist (R)",
+    color: "#f59e0b",
+    side: "R",
+    mirroredId: "wrist_L",
+    hint: "Narrow wrist crease before the hand",
+  },
+  {
+    id: "groin",
+    label: "Groin",
+    color: "#f43f5e",
+    side: "C",
+    mirroredId: null,
+    hint: "Pelvis root center between inner thighs",
+  },
+  {
+    id: "knee_L",
+    label: "Knee (L)",
+    color: "#22c55e",
+    side: "L",
+    mirroredId: "knee_R",
+    hint: "Center of the kneecap",
+  },
+  {
+    id: "knee_R",
+    label: "Knee (R)",
+    color: "#22c55e",
+    side: "R",
+    mirroredId: "knee_L",
+    hint: "Center of the kneecap",
+  },
+  {
+    id: "ankle_L",
+    label: "Ankle (L)",
+    color: "#06b6d4",
+    side: "L",
+    mirroredId: "ankle_R",
+    hint: "Ankle joint above heel / foot top",
+  },
+  {
+    id: "ankle_R",
+    label: "Ankle (R)",
+    color: "#06b6d4",
+    side: "R",
+    mirroredId: "ankle_L",
+    hint: "Ankle joint above heel / foot top",
+  },
+] as const;
+
 export const MAX_UNDO_STEPS = 100;
 
 export interface HCoreBoneSpec {
@@ -254,25 +378,58 @@ function sampleWorldVertices(rootObject: THREE.Object3D, maxSamples = 12000): Ve
   };
 }
 
-export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
-  const cloud = sampleWorldVertices(rootObject);
-  if (!cloud) {
-    return {
-      template: "H-Core",
-      bones: HCORE_BONE_SPECS.map((s) => ({
-        id: s.id,
-        name: s.name,
-        displayName: s.name,
-        parent: s.parent,
-        side: s.side,
-        region: s.region,
-        head: [...s.defaultHead],
-        tail: [...s.defaultTail],
-        rollDeg: 0,
-        confidence: s.defaultConfidence,
-      })),
-    };
+const DEFAULT_MARKERS: RigMarkerSet = {
+  chin: [0.0, 1.54, 0.02],
+  groin: [0.0, 0.92, 0.0],
+  shoulder_L: [0.16, 1.42, 0.0],
+  shoulder_R: [-0.16, 1.42, 0.0],
+  elbow_L: [0.43, 1.38, 0.0],
+  elbow_R: [-0.43, 1.38, 0.0],
+  wrist_L: [0.68, 1.35, 0.0],
+  wrist_R: [-0.68, 1.35, 0.0],
+  knee_L: [0.11, 0.50, 0.01],
+  knee_R: [-0.11, 0.50, 0.01],
+  ankle_L: [0.11, 0.09, 0.0],
+  ankle_R: [-0.11, 0.09, 0.0],
+};
+
+function cloneMarkers(markers: RigMarkerSet): RigMarkerSet {
+  return {
+    chin: [...markers.chin],
+    groin: [...markers.groin],
+    shoulder_L: [...markers.shoulder_L],
+    shoulder_R: [...markers.shoulder_R],
+    elbow_L: [...markers.elbow_L],
+    elbow_R: [...markers.elbow_R],
+    wrist_L: [...markers.wrist_L],
+    wrist_R: [...markers.wrist_R],
+    knee_L: [...markers.knee_L],
+    knee_R: [...markers.knee_R],
+    ankle_L: [...markers.ankle_L],
+    ankle_R: [...markers.ankle_R],
+  };
+}
+
+export function updateRigMarker(
+  markers: RigMarkerSet,
+  id: RigMarkerId,
+  position: Vec3,
+  options?: { mirrorSymmetry?: boolean; centerX?: number },
+): RigMarkerSet {
+  const mirrorSym = options?.mirrorSymmetry ?? true;
+  const centerX = options?.centerX ?? markers.groin[0];
+  const next = cloneMarkers(markers);
+  next[id] = [position[0], position[1], position[2]];
+  const spec = RIG_MARKER_SPECS.find((m) => m.id === id);
+  if (mirrorSym && spec?.mirroredId) {
+    next[spec.mirroredId] = [2 * centerX - position[0], position[1], position[2]];
   }
+  return next;
+}
+
+export function estimateInitialRigMarkers(rootObject: THREE.Object3D): RigMarkerSet {
+  const cloud = sampleWorldVertices(rootObject);
+  if (!cloud) return cloneMarkers(DEFAULT_MARKERS);
 
   const { pts, count, minX, maxX, minY, maxY, minZ, maxZ } = cloud;
   const h = Math.max(maxY - minY, 0.2);
@@ -317,7 +474,6 @@ export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
     };
   };
 
-  // Core torso axis & width estimate
   const torsoCore = sampleBand(
     minY + 0.52 * h,
     minY + 0.80 * h,
@@ -329,46 +485,48 @@ export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
   const midTorso = sampleBand(
     minY + 0.56 * h,
     minY + 0.76 * h,
-    (x) => Math.abs(x - cx) <= 0.18 * h,
+    (x) => Math.abs(x - cx) <= 0.16 * h,
   );
-  let torsoHalfW = midTorso.count > 0 ? midTorso.maxAbsDx : 0.11 * h;
-  torsoHalfW = Math.min(Math.max(torsoHalfW, 0.07 * h), 0.16 * h);
+  let torsoHalfW = midTorso.count > 0 ? midTorso.maxAbsDx : 0.105 * h;
+  torsoHalfW = Math.min(Math.max(torsoHalfW, 0.07 * h), 0.145 * h);
 
-  const coreAt = (yFrac: number): Vec3 => {
-    const yc = minY + yFrac * h;
-    const band = sampleBand(
-      yc - 0.035 * h,
-      yc + 0.035 * h,
-      (x) => Math.abs(x - cx) <= torsoHalfW * 0.9,
-    );
-    return [band.count > 0 ? band.mx : cx, yc, band.count > 0 ? band.mz : cz];
-  };
-
-  const pelvisPt = coreAt(0.53);
-  const spineTailPt = coreAt(0.61);
-  const chestTailPt = coreAt(0.70);
-  const upperChestTailPt = coreAt(0.80);
-  const neckTailPt = coreAt(0.855);
-  const chinY = minY + 0.885 * h;
-  const headTopY = maxY - 0.02 * h;
   const headBand = sampleBand(
-    minY + 0.88 * h,
-    maxY,
+    minY + 0.86 * h,
+    minY + 0.95 * h,
     (x) => Math.abs(x - cx) <= Math.max(0.11 * h, torsoHalfW * 0.75),
   );
   const headCx = headBand.count > 0 ? headBand.mx : cx;
   const headCz = headBand.count > 0 ? headBand.mz : cz;
-  const headTipPt: Vec3 = [headCx, Math.max(headTopY, neckTailPt[1] + 0.06 * h), headCz];
-  const eyeY = neckTailPt[1] + 0.52 * (headTipPt[1] - neckTailPt[1]);
-  const eyeDepth = Math.max(headBand.maxZ - headCz, 0.04 * h);
-  const eyeHeadZ = headCz + 0.42 * eyeDepth;
-  const eyeTailZ = headCz + 0.76 * eyeDepth;
-  const eyeOffsetX = Math.min(0.024 * h, eyeDepth * 0.35);
 
-  // Trace each arm's actual radial centerline (+X for L, -X for R) across T-pose or A-pose
-  const traceArm = (
+  const groinBand = sampleBand(
+    minY + 0.48 * h,
+    minY + 0.55 * h,
+    (x) => Math.abs(x - cx) <= torsoHalfW * 0.75,
+  );
+
+  const chinPt: Vec3 = [headCx, minY + 0.875 * h, headCz];
+  const groinPt: Vec3 = [cx, minY + 0.515 * h, groinBand.count > 0 ? groinBand.mz : cz];
+
+  // Shoulders anchored cleanly at upper-chest deltoid socket height (~0.81 * H)
+  const shoulderY = minY + 0.81 * h;
+  const traceArmMarkers = (
     sign: 1 | -1,
-  ): { shoulderOut: Vec3; elbow: Vec3; wrist: Vec3; handTip: Vec3; valid: boolean } => {
+  ): { shoulder: Vec3; elbow: Vec3; wrist: Vec3; valid: boolean } => {
+    const upperDeltoid = sampleBand(
+      minY + 0.77 * h,
+      minY + 0.85 * h,
+      (x) => {
+        const dx = (x - cx) * sign;
+        return dx >= torsoHalfW * 0.75 && dx <= torsoHalfW * 1.45;
+      },
+    );
+    const shR = upperDeltoid.count >= 3 ? Math.abs(upperDeltoid.mx - cx) : Math.max(torsoHalfW * 0.96, 0.098 * h);
+    const shPt: Vec3 = [
+      cx + sign * shR,
+      upperDeltoid.count >= 3 ? upperDeltoid.my : shoulderY,
+      upperDeltoid.count >= 3 ? upperDeltoid.mz : cz,
+    ];
+
     const rInnerThreshold = torsoHalfW * 0.96;
     const rOuterThreshold = torsoHalfW * 1.08;
     const armIndices: number[] = [];
@@ -381,7 +539,7 @@ export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
       const inArmBand =
         dx > rOuterThreshold
           ? y >= minY + 0.30 * h && y <= minY + 0.92 * h
-          : dx > rInnerThreshold && y >= minY + 0.72 * h && y <= neckTailPt[1] + 0.04 * h;
+          : dx > rInnerThreshold && y >= minY + 0.72 * h && y <= minY + 0.88 * h;
       if (inArmBand) {
         armIndices.push(i);
         if (dx < rMin) rMin = dx;
@@ -391,168 +549,307 @@ export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
 
     const rSpan = rMax - rMin;
     if (armIndices.length < 4 || rSpan < 0.08 * h) {
-      const sy = upperChestTailPt[1] - 0.015 * h;
-      const r0 = torsoHalfW * 0.95;
-      const rEnd = Math.max(r0 + 0.32 * h, 0.40 * h);
+      const rEnd = Math.max(shR + 0.30 * h, 0.38 * h);
       return {
-        shoulderOut: [cx + sign * r0, sy, cz],
-        elbow: [cx + sign * (r0 + 0.42 * (rEnd - r0)), sy, cz],
-        wrist: [cx + sign * (r0 + 0.80 * (rEnd - r0)), sy, cz],
-        handTip: [cx + sign * rEnd, sy, cz],
+        shoulder: shPt,
+        elbow: [cx + sign * (shR + 0.52 * (rEnd - shR)), shPt[1] - 0.02 * h, shPt[2]],
+        wrist: [cx + sign * rEnd, shPt[1] - 0.04 * h, shPt[2]],
         valid: false,
       };
     }
 
-    const sampleEndBand = (uLo: number, uHi: number, fallbackY: number): Vec3 => {
-      const rLo = rMin + uLo * rSpan;
-      const rHi = rMin + uHi * rSpan;
-      let n = 0;
-      let sr = 0;
-      let sy = 0;
-      let sz = 0;
-      for (const idx of armIndices) {
-        const vx = pts[idx * 3] ?? 0;
-        const vy = pts[idx * 3 + 1] ?? 0;
-        const vz = pts[idx * 3 + 2] ?? 0;
-        const r = (vx - cx) * sign;
-        if (r >= rLo && r <= rHi) {
-          n += 1;
-          sr += r;
-          sy += vy;
-          sz += vz;
+    // Estimate wrist centroid near the outer end of the arm span
+    const wrLo = rMin + 0.76 * rSpan;
+    const wrHi = rMin + 0.93 * rSpan;
+    let wn = 0;
+    let wx = 0;
+    let wy = 0;
+    let wz = 0;
+    let outerN = 0;
+    let outerX = 0;
+    let outerY = 0;
+    let outerZ = 0;
+    for (const idx of armIndices) {
+      const vx = pts[idx * 3] ?? 0;
+      const vy = pts[idx * 3 + 1] ?? 0;
+      const vz = pts[idx * 3 + 2] ?? 0;
+      const dx = (vx - cx) * sign;
+      if (dx >= wrLo && dx <= wrHi) {
+        wn += 1;
+        wx += vx;
+        wy += vy;
+        wz += vz;
+      }
+      if (dx >= rMin + 0.86 * rSpan) {
+        outerN += 1;
+        outerX += vx;
+        outerY += vy;
+        outerZ += vz;
+      }
+    }
+    const wristPt: Vec3 =
+      wn >= 4
+        ? [wx / wn, wy / wn, wz / wn]
+        : outerN > 0
+          ? [
+              shPt[0] + 0.83 * (outerX / outerN - shPt[0]),
+              shPt[1] + 0.83 * (outerY / outerN - shPt[1]),
+              shPt[2] + 0.83 * (outerZ / outerN - shPt[2]),
+            ]
+          : [cx + sign * (rMin + 0.83 * rSpan), shPt[1], shPt[2]];
+
+    // Trace elbow along the shoulder -> wrist segment corridor (handles sloped A-pose!)
+    const segX = wristPt[0] - shPt[0];
+    const segY = wristPt[1] - shPt[1];
+    const segZ = wristPt[2] - shPt[2];
+    const segLenSq = Math.max(segX * segX + segY * segY + segZ * segZ, 1e-6);
+    const maxTubeDistSq = Math.pow(0.11 * h, 2);
+    let en = 0;
+    let ex = 0;
+    let ey = 0;
+    let ez = 0;
+    for (const idx of armIndices) {
+      const vx = pts[idx * 3] ?? 0;
+      const vy = pts[idx * 3 + 1] ?? 0;
+      const vz = pts[idx * 3 + 2] ?? 0;
+      const rx = vx - shPt[0];
+      const ry = vy - shPt[1];
+      const rz = vz - shPt[2];
+      const t = (rx * segX + ry * segY + rz * segZ) / segLenSq;
+      if (t >= 0.38 && t <= 0.60) {
+        const px = shPt[0] + t * segX;
+        const py = shPt[1] + t * segY;
+        const pz = shPt[2] + t * segZ;
+        const d2 = (vx - px) * (vx - px) + (vy - py) * (vy - py) + (vz - pz) * (vz - pz);
+        if (d2 <= maxTubeDistSq) {
+          en += 1;
+          ex += vx;
+          ey += vy;
+          ez += vz;
         }
       }
-      if (n === 0) {
-        return [cx + sign * (0.5 * (rLo + rHi)), fallbackY, cz];
-      }
-      return [cx + sign * (sr / n), sy / n, sz / n];
-    };
+    }
+    const elbowPt: Vec3 =
+      en >= 4
+        ? [ex / en, ey / en, ez / en]
+        : [
+            shPt[0] + 0.48 * segX,
+            shPt[1] + 0.48 * segY,
+            shPt[2] + 0.48 * segZ,
+          ];
 
-    const innerCap = sampleEndBand(0.0, 0.14, upperChestTailPt[1] - 0.015 * h);
-    const outerCap = sampleEndBand(0.86, 1.0, upperChestTailPt[1] - 0.015 * h);
-    const r0 = (innerCap[0] - cx) * sign;
-    const r1 = Math.max((outerCap[0] - cx) * sign, r0 + 0.05 * h);
-
-    const sampleArmAtU = (u: number): Vec3 => {
-      const targetR = rMin + u * rSpan;
-      const interpT = Math.min(1, Math.max(0, (targetR - r0) / (r1 - r0)));
-      const lerpY = innerCap[1] + interpT * (outerCap[1] - innerCap[1]);
-      const lerpZ = innerCap[2] + interpT * (outerCap[2] - innerCap[2]);
-
-      const halfBand = Math.max(0.10 * rSpan, 0.02 * h);
-      let n = 0;
-      let sy = 0;
-      let sz = 0;
-      for (const idx of armIndices) {
-        const vx = pts[idx * 3] ?? 0;
-        const vy = pts[idx * 3 + 1] ?? 0;
-        const vz = pts[idx * 3 + 2] ?? 0;
-        const r = (vx - cx) * sign;
-        if (Math.abs(r - targetR) <= halfBand) {
-          n += 1;
-          sy += vy;
-          sz += vz;
-        }
-      }
-      // Require >= 4 samples so low-poly unsegmented cylinder tubes follow cap-to-cap centerline
-      if (n >= 4 && u > 0.12 && u < 0.88) {
-        return [cx + sign * targetR, sy / n, sz / n];
-      }
-      return [cx + sign * targetR, lerpY, lerpZ];
-    };
-
-    return {
-      shoulderOut: [cx + sign * rMin, innerCap[1], innerCap[2]],
-      elbow: sampleArmAtU(0.45),
-      wrist: sampleArmAtU(0.82),
-      handTip: [cx + sign * rMax, outerCap[1], outerCap[2]],
-      valid: true,
-    };
+    return { shoulder: shPt, elbow: elbowPt, wrist: wristPt, valid: true };
   };
 
-  let armL = traceArm(1);
-  let armR = traceArm(-1);
+  let armL = traceArmMarkers(1);
+  let armR = traceArmMarkers(-1);
   if (armL.valid && armR.valid) {
-    const blendArmPt = (a: Vec3, b: Vec3, sign: 1 | -1): Vec3 => {
-      const symY = Math.abs(a[1] - b[1]) <= 0.06 * h ? 0.5 * (a[1] + b[1]) : (sign === 1 ? a[1] : b[1]);
-      const symZ = Math.abs(a[2] - b[2]) <= 0.06 * h ? 0.5 * (a[2] + b[2]) : (sign === 1 ? a[2] : b[2]);
+    const symVec = (a: Vec3, b: Vec3, sign: 1 | -1): Vec3 => {
       const rAvg = 0.5 * (Math.abs(a[0] - cx) + Math.abs(b[0] - cx));
-      return [cx + sign * rAvg, symY, symZ];
+      const yVal = Math.abs(a[1] - b[1]) <= 0.06 * h ? 0.5 * (a[1] + b[1]) : (sign === 1 ? a[1] : b[1]);
+      const zVal = Math.abs(a[2] - b[2]) <= 0.06 * h ? 0.5 * (a[2] + b[2]) : (sign === 1 ? a[2] : b[2]);
+      return [cx + sign * rAvg, yVal, zVal];
     };
-    const nextL = {
+    armL = {
       ...armL,
-      shoulderOut: blendArmPt(armL.shoulderOut, armR.shoulderOut, 1),
-      elbow: blendArmPt(armL.elbow, armR.elbow, 1),
-      wrist: blendArmPt(armL.wrist, armR.wrist, 1),
-      handTip: blendArmPt(armL.handTip, armR.handTip, 1),
+      shoulder: symVec(armL.shoulder, armR.shoulder, 1),
+      elbow: symVec(armL.elbow, armR.elbow, 1),
+      wrist: symVec(armL.wrist, armR.wrist, 1),
     };
-    const nextR = {
+    armR = {
       ...armR,
-      shoulderOut: blendArmPt(armL.shoulderOut, armR.shoulderOut, -1),
-      elbow: blendArmPt(armL.elbow, armR.elbow, -1),
-      wrist: blendArmPt(armL.wrist, armR.wrist, -1),
-      handTip: blendArmPt(armL.handTip, armR.handTip, -1),
+      shoulder: symVec(armL.shoulder, armR.shoulder, -1),
+      elbow: symVec(armL.elbow, armR.elbow, -1),
+      wrist: symVec(armL.wrist, armR.wrist, -1),
     };
-    armL = nextL;
-    armR = nextR;
   }
 
-  const shoulderInL: Vec3 = [cx + torsoHalfW * 0.30, armL.shoulderOut[1] - 0.01 * h, cz];
-  const shoulderInR: Vec3 = [cx - torsoHalfW * 0.30, armR.shoulderOut[1] - 0.01 * h, cz];
-
-  // Legs & feet constrained cleanly inside leg/foot volume and above minY
-  const sampleLegSide = (sign: 1 | -1) => {
+  // Legs: strictly follow outward thigh -> knee -> ankle stance when splayed
+  const sampleLegSide = (sign: 1 | -1): { thighX: number; knee: Vec3; ankle: Vec3 } => {
     const legFilter = (x: number) => (sign === 1 ? x > cx + 0.008 * h : x < cx - 0.008 * h);
-    const thigh = sampleBand(minY + 0.42 * h, minY + 0.52 * h, legFilter);
-    const knee = sampleBand(minY + 0.22 * h, minY + 0.31 * h, legFilter);
-    const ankle = sampleBand(minY + 0.04 * h, minY + 0.11 * h, legFilter);
+    const thigh = sampleBand(minY + 0.40 * h, minY + 0.50 * h, legFilter);
+    const knee = sampleBand(minY + 0.24 * h, minY + 0.32 * h, legFilter);
+    const ankle = sampleBand(minY + 0.045 * h, minY + 0.11 * h, legFilter);
     const foot = sampleBand(minY, minY + 0.06 * h, legFilter);
-    const hipX = thigh.count > 0 ? thigh.mx : cx + sign * 0.065 * h;
-    const kneeX = knee.count > 0 ? knee.mx : hipX;
-    const ankleX = ankle.count > 0 ? ankle.mx : hipX;
-    const legZ = ankle.count > 0 ? ankle.mz : cz;
-    const footFront = foot.count > 0 ? foot.maxZ : legZ + 0.06 * h;
-    const footReach = Math.max(0.025 * h, Math.min(footFront - legZ, 0.12 * h));
-    return { hipX, kneeX, ankleX, hipZ: thigh.count > 0 ? thigh.mz : cz, legZ, footReach };
+
+    const thighX = thigh.count > 0 ? thigh.mx : cx + sign * 0.062 * h;
+    const kneeX = knee.count > 0 ? knee.mx : thighX;
+    const kneeZ = knee.count > 0 ? knee.mz : (thigh.count > 0 ? thigh.mz : cz);
+    const ankleSrc = ankle.count >= 2 ? ankle : foot;
+    const ankleX = ankleSrc.count > 0 ? ankleSrc.mx : kneeX;
+    const ankleZ = ankleSrc.count > 0 ? ankleSrc.mz : kneeZ;
+
+    return {
+      thighX,
+      knee: [kneeX, minY + 0.275 * h, kneeZ],
+      ankle: [ankleX, minY + 0.06 * h, ankleZ],
+    };
   };
 
   const legL = sampleLegSide(1);
   const legR = sampleLegSide(-1);
-  const avgHipOffset = 0.5 * (Math.abs(legL.hipX - cx) + Math.abs(legR.hipX - cx));
-  const avgAnkleOffset = 0.5 * (Math.abs(legL.ankleX - cx) + Math.abs(legR.ankleX - cx));
-  const avgFootReach = 0.5 * (legL.footReach + legR.footReach);
+  const symKneeR = 0.5 * (Math.abs(legL.knee[0] - cx) + Math.abs(legR.knee[0] - cx));
+  const symAnkleR = 0.5 * (Math.abs(legL.ankle[0] - cx) + Math.abs(legR.ankle[0] - cx));
+  const avgKneeZ = 0.5 * (legL.knee[2] + legR.knee[2]);
+  const avgAnkleZ = 0.5 * (legL.ankle[2] + legR.ankle[2]);
 
-  const ankleY = minY + 0.055 * h;
-  const footY = minY + 0.022 * h;
-  const toeY = minY + 0.014 * h;
+  return {
+    chin: chinPt,
+    groin: groinPt,
+    shoulder_L: armL.shoulder,
+    shoulder_R: armR.shoulder,
+    elbow_L: armL.elbow,
+    elbow_R: armR.elbow,
+    wrist_L: armL.wrist,
+    wrist_R: armR.wrist,
+    knee_L: [cx + symKneeR, legL.knee[1], avgKneeZ],
+    knee_R: [cx - symKneeR, legR.knee[1], avgKneeZ],
+    ankle_L: [cx + symAnkleR, legL.ankle[1], avgAnkleZ],
+    ankle_R: [cx - symAnkleR, legR.ankle[1], avgAnkleZ],
+  };
+}
+
+export function fitRigFromMarkers(markers: RigMarkerSet, rootObject: THREE.Object3D): EditorRig {
+  const cloud = sampleWorldVertices(rootObject);
+  const minY = cloud ? cloud.minY : 0;
+  const maxY = cloud ? cloud.maxY : 1.76;
+  const h = Math.max(maxY - minY, 0.2);
+
+  const cx = 0.5 * (markers.groin[0] + markers.chin[0]);
+  const cz = 0.5 * (markers.groin[2] + markers.chin[2]);
+
+  // Helper to inspect torso/head/foot thickness around markers
+  const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+
+  const headBandMaxZ = (() => {
+    if (!cloud) return markers.chin[2] + 0.09 * h;
+    let mz = markers.chin[2] + 0.06 * h;
+    for (let i = 0; i < cloud.count; i += 1) {
+      const vx = cloud.pts[i * 3] ?? 0;
+      const vy = cloud.pts[i * 3 + 1] ?? 0;
+      const vz = cloud.pts[i * 3 + 2] ?? 0;
+      if (vy >= markers.chin[1] && Math.abs(vx - markers.chin[0]) <= 0.12 * h && vz > mz) {
+        mz = vz;
+      }
+    }
+    return mz;
+  })();
+
+  const footReachAt = (ankle: Vec3, sign: 1 | -1): number => {
+    if (!cloud) return 0.06 * h;
+    let fMaxZ = ankle[2] + 0.04 * h;
+    for (let i = 0; i < cloud.count; i += 1) {
+      const vx = cloud.pts[i * 3] ?? 0;
+      const vy = cloud.pts[i * 3 + 1] ?? 0;
+      const vz = cloud.pts[i * 3 + 2] ?? 0;
+      const sameSide = sign === 1 ? vx > cx : vx < cx;
+      if (sameSide && vy <= minY + 0.08 * h && vz > fMaxZ) {
+        fMaxZ = vz;
+      }
+    }
+    return clamp(fMaxZ - ankle[2], 0.025 * h, 0.12 * h);
+  };
+
+  const groin = markers.groin;
+  const chin = markers.chin;
+  const shMidY = 0.5 * (markers.shoulder_L[1] + markers.shoulder_R[1]);
+  const neckBaseY = Math.max(groin[1] + 0.12 * h, Math.min(chin[1] - 0.02 * h, shMidY + 0.03 * h));
+  const lerpSpine = (t: number): Vec3 => [
+    groin[0] + t * (chin[0] - groin[0]),
+    groin[1] + t * (neckBaseY - groin[1]),
+    groin[2] + t * (chin[2] - groin[2]),
+  ];
+
+  const pelvisPt: Vec3 = [groin[0], groin[1] + 0.01 * h, groin[2]];
+  const spineTailPt = lerpSpine(0.28);
+  const chestTailPt = lerpSpine(0.60);
+  const upperChestTailPt = lerpSpine(0.96);
+  const neckTailPt: Vec3 = [chin[0], Math.max(neckBaseY + 0.02 * h, chin[1] - 0.01 * h), chin[2]];
+  const headTipY = Math.max(maxY - 0.02 * h, chin[1] + 0.06 * h);
+  const headTipPt: Vec3 = [chin[0], headTipY, chin[2]];
+
+  const eyeY = chin[1] + 0.45 * (headTipY - chin[1]);
+  const eyeDepth = Math.max(headBandMaxZ - chin[2], 0.04 * h);
+  const eyeHeadZ = chin[2] + 0.42 * eyeDepth;
+  const eyeTailZ = chin[2] + 0.76 * eyeDepth;
+  const eyeOffsetX = Math.min(0.022 * h, eyeDepth * 0.35);
+
+  const extendHandTip = (elbow: Vec3, wrist: Vec3): Vec3 => {
+    const dx = wrist[0] - elbow[0];
+    const dy = wrist[1] - elbow[1];
+    const dz = wrist[2] - elbow[2];
+    const len = Math.max(Math.hypot(dx, dy, dz), 0.05 * h);
+    const handLen = clamp(len * 0.40, 0.04 * h, 0.095 * h);
+    return [
+      wrist[0] + (dx / len) * handLen,
+      Math.max(minY + 0.15 * h, wrist[1] + (dy / len) * handLen),
+      wrist[2] + (dz / len) * handLen,
+    ];
+  };
+
+  const hipOffsetL = Math.max(0.045 * h, Math.min(Math.abs(markers.knee_L[0] - groin[0]) * 0.65, 0.095 * h));
+  const hipOffsetR = Math.max(0.045 * h, Math.min(Math.abs(markers.knee_R[0] - groin[0]) * 0.65, 0.095 * h));
+  const hipY = Math.max(markers.knee_L[1] + 0.08 * h, groin[1] + 0.015 * h);
+
+  const footReachL = footReachAt(markers.ankle_L, 1);
+  const footReachR = footReachAt(markers.ankle_R, -1);
+  const footY = Math.max(minY + 0.020 * h, markers.ankle_L[1] - 0.032 * h);
+  const toeY = Math.max(minY + 0.012 * h, footY - 0.008 * h);
 
   const segments: Record<string, { head: Vec3; tail: Vec3 }> = {
     hips: { head: pelvisPt, tail: spineTailPt },
     spine: { head: spineTailPt, tail: chestTailPt },
     chest: { head: chestTailPt, tail: upperChestTailPt },
     upper_chest: { head: upperChestTailPt, tail: neckTailPt },
-    neck: { head: neckTailPt, tail: [headCx, chinY, headCz] },
-    head: { head: [headCx, chinY, headCz], tail: headTipPt },
-    eye_L: { head: [headCx + eyeOffsetX, eyeY, eyeHeadZ], tail: [headCx + eyeOffsetX, eyeY, eyeTailZ] },
-    eye_R: { head: [headCx - eyeOffsetX, eyeY, eyeHeadZ], tail: [headCx - eyeOffsetX, eyeY, eyeTailZ] },
-    shoulder_L: { head: shoulderInL, tail: armL.shoulderOut },
-    shoulder_R: { head: shoulderInR, tail: armR.shoulderOut },
-    upper_arm_L: { head: armL.shoulderOut, tail: armL.elbow },
-    upper_arm_R: { head: armR.shoulderOut, tail: armR.elbow },
-    lower_arm_L: { head: armL.elbow, tail: armL.wrist },
-    lower_arm_R: { head: armR.elbow, tail: armR.wrist },
-    hand_L: { head: armL.wrist, tail: armL.handTip },
-    hand_R: { head: armR.wrist, tail: armR.handTip },
-    upper_leg_L: { head: [cx + avgHipOffset, pelvisPt[1] - 0.015 * h, legL.hipZ], tail: [cx + avgHipOffset, minY + 0.275 * h, cz] },
-    upper_leg_R: { head: [cx - avgHipOffset, pelvisPt[1] - 0.015 * h, legR.hipZ], tail: [cx - avgHipOffset, minY + 0.275 * h, cz] },
-    lower_leg_L: { head: [cx + avgHipOffset, minY + 0.275 * h, cz], tail: [cx + avgAnkleOffset, ankleY, legL.legZ] },
-    lower_leg_R: { head: [cx - avgHipOffset, minY + 0.275 * h, cz], tail: [cx - avgAnkleOffset, ankleY, legR.legZ] },
-    foot_L: { head: [cx + avgAnkleOffset, ankleY, legL.legZ], tail: [cx + avgAnkleOffset, footY, legL.legZ + 0.58 * avgFootReach] },
-    foot_R: { head: [cx - avgAnkleOffset, ankleY, legR.legZ], tail: [cx - avgAnkleOffset, footY, legR.legZ + 0.58 * avgFootReach] },
-    toe_L: { head: [cx + avgAnkleOffset, footY, legL.legZ + 0.58 * avgFootReach], tail: [cx + avgAnkleOffset, toeY, legL.legZ + 0.92 * avgFootReach] },
-    toe_R: { head: [cx - avgAnkleOffset, footY, legR.legZ + 0.58 * avgFootReach], tail: [cx - avgAnkleOffset, toeY, legR.legZ + 0.92 * avgFootReach] },
+    neck: { head: neckTailPt, tail: chin },
+    head: { head: chin, tail: headTipPt },
+    eye_L: { head: [chin[0] + eyeOffsetX, eyeY, eyeHeadZ], tail: [chin[0] + eyeOffsetX, eyeY, eyeTailZ] },
+    eye_R: { head: [chin[0] - eyeOffsetX, eyeY, eyeHeadZ], tail: [chin[0] - eyeOffsetX, eyeY, eyeTailZ] },
+    shoulder_L: {
+      head: [
+        upperChestTailPt[0] + 0.35 * (markers.shoulder_L[0] - upperChestTailPt[0]),
+        Math.min(upperChestTailPt[1], markers.shoulder_L[1]) - 0.005 * h,
+        0.5 * (upperChestTailPt[2] + markers.shoulder_L[2]),
+      ],
+      tail: markers.shoulder_L,
+    },
+    shoulder_R: {
+      head: [
+        upperChestTailPt[0] + 0.35 * (markers.shoulder_R[0] - upperChestTailPt[0]),
+        Math.min(upperChestTailPt[1], markers.shoulder_R[1]) - 0.005 * h,
+        0.5 * (upperChestTailPt[2] + markers.shoulder_R[2]),
+      ],
+      tail: markers.shoulder_R,
+    },
+    upper_arm_L: { head: markers.shoulder_L, tail: markers.elbow_L },
+    upper_arm_R: { head: markers.shoulder_R, tail: markers.elbow_R },
+    lower_arm_L: { head: markers.elbow_L, tail: markers.wrist_L },
+    lower_arm_R: { head: markers.elbow_R, tail: markers.wrist_R },
+    hand_L: { head: markers.wrist_L, tail: extendHandTip(markers.elbow_L, markers.wrist_L) },
+    hand_R: { head: markers.wrist_R, tail: extendHandTip(markers.elbow_R, markers.wrist_R) },
+    upper_leg_L: { head: [groin[0] + hipOffsetL, hipY, groin[2]], tail: markers.knee_L },
+    upper_leg_R: { head: [groin[0] - hipOffsetR, hipY, groin[2]], tail: markers.knee_R },
+    lower_leg_L: { head: markers.knee_L, tail: markers.ankle_L },
+    lower_leg_R: { head: markers.knee_R, tail: markers.ankle_R },
+    foot_L: {
+      head: markers.ankle_L,
+      tail: [markers.ankle_L[0], footY, markers.ankle_L[2] + 0.58 * footReachL],
+    },
+    foot_R: {
+      head: markers.ankle_R,
+      tail: [markers.ankle_R[0], footY, markers.ankle_R[2] + 0.58 * footReachR],
+    },
+    toe_L: {
+      head: [markers.ankle_L[0], footY, markers.ankle_L[2] + 0.58 * footReachL],
+      tail: [markers.ankle_L[0], toeY, markers.ankle_L[2] + 0.92 * footReachL],
+    },
+    toe_R: {
+      head: [markers.ankle_R[0], footY, markers.ankle_R[2] + 0.58 * footReachR],
+      tail: [markers.ankle_R[0], toeY, markers.ankle_R[2] + 0.92 * footReachR],
+    },
   };
 
+  void cz;
   return {
     template: "H-Core",
     bones: HCORE_BONE_SPECS.map((s) => {
@@ -571,6 +868,11 @@ export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
       };
     }),
   };
+}
+
+export function fitInitialHCoreRig(rootObject: THREE.Object3D): EditorRig {
+  const markers = estimateInitialRigMarkers(rootObject);
+  return fitRigFromMarkers(markers, rootObject);
 }
 
 export function buildCachedRigMesh(rootObject: THREE.Object3D): CachedRigMesh {
