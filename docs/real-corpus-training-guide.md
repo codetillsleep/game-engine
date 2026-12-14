@@ -55,6 +55,24 @@ If `manifest.jsonl` is omitted during local experimentation, you may pass `--def
 
 ---
 
+## 2b. Automated Realistic Corpus Generation (Blender + MPFB2)
+
+Instead of assembling realistic humanoids manually, you can generate 100–300+ diverse `CC0-1.0` rigged humanoids locally with Blender 4.2+ LTS and MPFB2 using [generate_mpfb2_corpus.ps1](file:///c:/Users/saksham%20sharma/Desktop/Upcoming%20Projects/3d%20model%20folder/scripts/generate_mpfb2_corpus.ps1):
+
+```powershell
+# First-time setup (installs MPFB2 extension, generates 120 humans, validates H-Core, & trains on RTX 3050):
+.\scripts\generate_mpfb2_corpus.ps1 -InstallMpfb -Count 120 -Train
+
+# Subsequent runs once MPFB2 is installed:
+.\scripts\generate_mpfb2_corpus.ps1 -Count 200 -Seed 100 -Train
+```
+
+The script automatically:
+- Emits `data/real_rig_corpus/mpfb2/mpfb2_XXXX_<pose>.glb` (`t_pose`, `a_pose_mild`, `a_pose_wide`, `relaxed`) with diverse gender, age, build, height, proportions, and ethnicity.
+- Appends/deduplicates entries in `data/real_rig_corpus/manifest.jsonl` under `MakeHuman / MPFB2 Generated Characters` (`CC0-1.0`). You can also drop Quaternius or KayKit `.glb` files into `data/real_rig_corpus/quaternius/` and append rows to the same `manifest.jsonl` before running training.
+
+---
+
 ## 3. Training on RTX 3050 6 GB (PowerShell)
 
 Run the end-to-end training & registry pipeline from the repo root using the project `.venv`:

@@ -60,6 +60,7 @@ Thumbs.db
 ml/data/
 ml/runs/
 mlruns/
+data/real_rig_corpus/
 
 # Large generated 3D artifacts (keep conformance corpus & golden fixtures tracked selectively)
 *.glb.tmp
