@@ -138,11 +138,41 @@ def _resolve_git_commit() -> str:
     return raw[:7] if raw else "local-dev"
 
 
+def _compute_mesh_normals(
+    verts: NDArray[np.float32],
+    faces: NDArray[np.int32],
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Compute area-weighted vertex and unit face normals purely in vectorized NumPy."""
+    if faces.shape[0] == 0 or verts.shape[0] == 0:
+        fallback = np.tile(np.array([[0.0, 1.0, 0.0]], dtype=np.float32), (verts.shape[0], 1))
+        return fallback, np.zeros((0, 3), dtype=np.float32)
+
+    v64 = verts.astype(np.float64)
+    v0 = v64[faces[:, 0]]
+    v1 = v64[faces[:, 1]]
+    v2 = v64[faces[:, 2]]
+    cross = np.cross(v1 - v0, v2 - v0)
+
+    f_len = np.linalg.norm(cross, axis=1, keepdims=True)
+    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    f_norms = np.where(f_len > 1e-12, cross / np.maximum(f_len, 1e-12), up)
+
+    v_acc = np.zeros_like(v64, dtype=np.float64)
+    np.add.at(v_acc, faces[:, 0], cross)
+    np.add.at(v_acc, faces[:, 1], cross)
+    np.add.at(v_acc, faces[:, 2], cross)
+    v_len = np.linalg.norm(v_acc, axis=1, keepdims=True)
+    v_norms = np.where(v_len > 1e-12, v_acc / np.maximum(v_len, 1e-12), up)
+    return (
+        np.ascontiguousarray(v_norms, dtype=np.float32),
+        np.ascontiguousarray(f_norms, dtype=np.float32),
+    )
+
+
 def _trimesh_to_canonical(tm: trimesh.Trimesh) -> CanonicalMesh:
     verts = np.asarray(tm.vertices, dtype=np.float32)
     faces = np.asarray(tm.faces, dtype=np.int32)
-    v_norms = np.asarray(tm.vertex_normals, dtype=np.float32)
-    f_norms = np.asarray(tm.face_normals, dtype=np.float32)
+    v_norms, f_norms = _compute_mesh_normals(verts, faces)
     face_to_poly = np.arange(faces.shape[0], dtype=np.int32)
     bmin = np.min(verts, axis=0)
     bmax = np.max(verts, axis=0)
@@ -811,15 +841,21 @@ def _train_skin_weights(
             aug_pool.append(
                 _augment_skin_item(item, mode=aug_modes[idx % len(aug_modes)], rng=rng)
             )
+            if (idx + 1) % 20 == 0 or idx + 1 == len(train_items):
+                print(
+                    f"[3/3] Skin augment prep: {idx + 1}/{len(train_items)}",
+                    flush=True,
+                )
 
     best_val = float("inf")
     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     t_start = time.perf_counter()
-    eval_every = max(1, min(5, epochs))
+    eval_every = max(1, min(10, epochs // 6)) if epochs >= 12 else max(1, min(5, epochs))
 
     for epoch in range(max(epochs, 1)):
         model.train()
         perm = rng.permutation(len(aug_pool))
+        epoch_loss_sum = 0.0
         for s_idx in perm:
             s = aug_pool[int(s_idx)]
             node_t = torch.from_numpy(s.graph.node_features).float().to(device)
@@ -847,6 +883,7 @@ def _train_skin_weights(
                     num_random_poses=2,
                     generator=gen,
                 )
+            epoch_loss_sum += float(loss.detach().item())
             scaler.scale(loss).backward()  # type: ignore[no-untyped-call]
             scaler.step(optimizer)
             scaler.update()
@@ -854,8 +891,15 @@ def _train_skin_weights(
 
         if (epoch + 1) % eval_every == 0 or epoch == epochs - 1:
             val_rep, _ = _eval_skin_items(model, val_items, device)
-            if float(val_rep["deformation_error_mean"]) <= best_val:
-                best_val = float(val_rep["deformation_error_mean"])
+            val_def = float(val_rep["deformation_error_mean"])
+            mean_loss = epoch_loss_sum / max(len(aug_pool), 1)
+            print(
+                f"[3/3] Skin epoch {epoch + 1}/{epochs}: "
+                f"loss={mean_loss:.4f} val_deform={val_def:.5f}",
+                flush=True,
+            )
+            if val_def <= best_val:
+                best_val = val_def
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
     train_s = time.perf_counter() - t_start
@@ -982,8 +1026,15 @@ def train_real_rig_suite(
     )
     ds_ver = dataset_version or f"real-hcore-{len(samples)}chars-seed{seed}"
     git_commit = _resolve_git_commit()
+    print(
+        f"[Corpus] accepted={corpus_report.accepted_count} "
+        f"rejected={corpus_report.rejected_count} splits={corpus_report.split_counts} "
+        f"device={resolved_device}",
+        flush=True,
+    )
 
     # 1. Joint predictor (pointnet2 + TransformerDecoder)
+    print(f"[1/3] Training joint_predictor_hcore ({joint_epochs} epochs)...", flush=True)
     tr_j = _build_joint_items(train_s, model_points=model_points, seed=seed)
     va_j = _build_joint_items(val_s, model_points=model_points, seed=seed + 10_000)
     te_j = _build_joint_items(test_s, model_points=model_points, seed=seed + 20_000)
@@ -999,8 +1050,14 @@ def train_real_rig_suite(
         batch_size=min(batch_size, max(len(tr_j), 1)),
         seed=seed,
     )
+    print(
+        f"[1/3] Done joint_predictor_hcore: cd_j2j={joint_metrics['cd_j2j_mean']:.5f} "
+        f"({joint_metrics['train_seconds']:.1f}s)",
+        flush=True,
+    )
 
     # 2. Roll residual model
+    print(f"[2/3] Training roll_residual_hcore ({roll_epochs} epochs)...", flush=True)
     tr_r = _build_roll_items(train_s, model_points=model_points, seed=seed)
     va_r = _build_roll_items(val_s, model_points=model_points, seed=seed + 10_000)
     te_r = _build_roll_items(test_s, model_points=model_points, seed=seed + 20_000)
@@ -1015,11 +1072,17 @@ def train_real_rig_suite(
         batch_size=min(batch_size, max(len(tr_r), 1)),
         seed=seed,
     )
+    print(
+        f"[2/3] Done roll_residual_hcore: "
+        f"mean_abs_err={roll_metrics['mean_abs_roll_err_deg']:.2f}deg "
+        f"({roll_metrics['train_seconds']:.1f}s)",
+        flush=True,
+    )
 
     # 3. Skin weight GNN (with RTX 3050 vertex budget cap)
-    def _to_skin_items(subset: list[RealRigTrainingSample]) -> list[_SkinItem]:
+    def _to_skin_items(subset_name: str, subset: list[RealRigTrainingSample]) -> list[_SkinItem]:
         out: list[_SkinItem] = []
-        for s in subset:
+        for idx, s in enumerate(subset):
             skin_mesh, skin_w = _prepare_skin_mesh_for_training(s, max_skin_verts=max_skin_verts)
             out.append(
                 _make_skin_item_from_parts(
@@ -1031,11 +1094,17 @@ def train_real_rig_suite(
                     gt_weights_dense=skin_w,
                 )
             )
+            if (idx + 1) % 20 == 0 or idx + 1 == len(subset):
+                print(
+                    f"[3/3] Skin graph prep ({subset_name}): {idx + 1}/{len(subset)}",
+                    flush=True,
+                )
         return out
 
-    tr_sk = _to_skin_items(train_s)
-    va_sk = _to_skin_items(val_s)
-    te_sk = _to_skin_items(test_s)
+    tr_sk = _to_skin_items("train", train_s)
+    va_sk = _to_skin_items("val", val_s)
+    te_sk = _to_skin_items("test", test_s)
+    print(f"[3/3] Training skin_weights_hcore ({skin_epochs} epochs)...", flush=True)
     skin_ckpt, skin_sha, skin_cfg, skin_metrics = _train_skin_weights(
         tr_sk,
         va_sk,
@@ -1046,6 +1115,12 @@ def train_real_rig_suite(
         epochs=skin_epochs,
         seed=seed,
         augment_skin=augment_skin,
+    )
+    print(
+        f"[3/3] Done skin_weights_hcore: "
+        f"deform_err={skin_metrics['deformation_error_mean']:.5f} "
+        f"({skin_metrics['train_seconds']:.1f}s)",
+        flush=True,
     )
 
     # 4. Register all three checkpoints in ModelRegistry (using relative checkpoint filenames)
@@ -1114,6 +1189,10 @@ def train_real_rig_suite(
     )
 
     # 5. Shadow-mode integration check through gpu_worker.tasks.rigging
+    print(
+        f"[Shadow eval] Running pipeline comparison on {min(5, len(test_s))} held-out meshes...",
+        flush=True,
+    )
     shadow_results: list[dict[str, Any]] = []
     for sample in test_s[:5]:
         outcome = run_rigging_pipeline(
