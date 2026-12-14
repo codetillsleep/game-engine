@@ -619,6 +619,7 @@ def _run_registry_model_predictor(
     sparse_weights = refine_skin_weights(
         dense_np,
         mesh.faces,
+        vertices=mesh.vertices,
         max_influences=4,
         smooth_iters=2 if inv_map is not None else 1,
     )

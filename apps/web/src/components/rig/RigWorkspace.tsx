@@ -13,6 +13,7 @@ import {
   type EditorRig,
   type EditorSkinWeights,
   estimateInitialRigMarkers,
+  extractEmbeddedRigFromObject,
   fitInitialHCoreRig,
   fitRigFromMarkers,
   FK_PRESET_POSES,
@@ -106,40 +107,60 @@ export function RigWorkspace() {
     (obj: THREE.Object3D, title: string, enterMarkersMode = false) => {
       const nextCached = buildCachedRigMesh(obj);
       const nextMarkers = estimateInitialRigMarkers(obj);
-      const nextRig = fitRigFromMarkers(nextMarkers, obj);
-      const solved = resolveSkinWeightsCached(nextCached, nextRig);
-      const canon = serializeRigCanonical(nextRig, solved.weights);
+      const embedded = extractEmbeddedRigFromObject(obj, nextCached);
+      const nextRig = embedded ? embedded.rig : fitRigFromMarkers(nextMarkers, obj);
+      const solved = embedded
+        ? { weights: embedded.weights, elapsedMs: 0 }
+        : resolveSkinWeightsCached(nextCached, nextRig);
+      const solvedWeights = solved.weights;
+      const solvedMs = solved.elapsedMs;
+      const canon = serializeRigCanonical(nextRig, solvedWeights);
 
       setSourceObject(obj);
       setModelTitle(title);
       setMarkers(nextMarkers);
       setSelectedMarkerId("chin");
       setRig(nextRig);
-      setWeights(solved.weights);
-      setReweightMs(solved.elapsedMs);
+      setWeights(solvedWeights);
+      setReweightMs(solvedMs);
       setPoseRotations({});
       setSelectedBoneName("upper_arm_L");
       setRenameDraft("upper_arm_L");
-      if (enterMarkersMode) {
+      if (embedded) {
+        setMode("pose");
+        setInspectorTab("pose");
+        setShowSkeleton(true);
+        setShowHeatmap(false);
+        setConfidenceOverlay(false);
+      } else if (enterMarkersMode) {
         setMode("markers");
         setInspectorTab("markers");
         setShowHeatmap(false);
         setConfidenceOverlay(false);
       }
-      historyRef.current.reset({ rig: nextRig, weights: solved.weights });
+      historyRef.current.reset({ rig: nextRig, weights: solvedWeights });
       setHistoryTick((t) => t + 1);
       setVersions([
         {
           versionId: "v1",
           createdAt: new Date().toISOString(),
-          note: `Loaded ${title}`,
+          note: embedded ? `Embedded Rig (${title})` : `Loaded ${title}`,
           rig: nextRig,
-          weights: solved.weights,
+          weights: solvedWeights,
           serializedCanonical: canon,
           hashSha: computeTextHash(canon),
         },
       ]);
       setCompareFromId("v1");
+      if (embedded) {
+        setBanner(
+          `Loaded embedded 24-bone rig & skin weights from ${title} — test FK poses directly or switch to Markers to re-rig.`,
+        );
+      } else if (enterMarkersMode) {
+        setBanner(
+          `Place or verify Mixamo-style markers on ${title}, then click Auto-Rig Character.`,
+        );
+      }
     },
     [],
   );
@@ -151,18 +172,12 @@ export function RigWorkspace() {
       if (cancelled || !rec) return;
       if (rec.cachedObject) {
         loadNewCharacter(cloneThreeObject(rec.cachedObject), rec.filename, true);
-        setBanner(
-          `Place or verify Mixamo-style markers on ${rec.filename}, then click Auto-Rig Character.`,
-        );
         return;
       }
       if (rec.buffer) {
         void parseLocalModelBuffer(rec.buffer, rec.filename).then((parsed) => {
           if (!cancelled) {
             loadNewCharacter(parsed.root, rec.filename, true);
-            setBanner(
-              `Place or verify Mixamo-style markers on ${rec.filename}, then click Auto-Rig Character.`,
-            );
           }
         });
       }
@@ -264,9 +279,6 @@ export function RigWorkspace() {
         updatedAt: Date.now(),
       });
       loadNewCharacter(parsed.root, file.name, true);
-      setBanner(
-        `Loaded ${file.name}. Drag the Chin/Shoulders/Elbows/Wrists/Groin/Knees/Ankles rings, then click Auto-Rig Character.`,
-      );
     } catch (err) {
       setBanner(err instanceof Error ? err.message : "Failed to parse 3D file.");
     }

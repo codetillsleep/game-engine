@@ -8,10 +8,12 @@ import {
   diffRigVersions,
   estimateInitialRigMarkers,
   evaluateFkPose,
+  extractEmbeddedRigFromObject,
   fitInitialHCoreRig,
   fitRigFromMarkers,
   getAllowedParentNames,
   getLowConfidenceBones,
+  HCORE_BONE_SPECS,
   MAX_UNDO_STEPS,
   mirrorRigWeights,
   moveRigJoint,
@@ -321,5 +323,63 @@ describe("rigEditor P3-21..P3-26 engine", () => {
     expect(rig.bones).toHaveLength(24);
     const upperLegL = rig.bones.find((b) => b.name === "upper_leg_L");
     expect(upperLegL?.tail[0] ?? 0).toBeCloseTo(moved.knee_L[0], 5);
+  });
+
+  it("unifies coincident split-normal vertices so flat-shaded meshes deform without tearing", () => {
+    const rawGeo = new THREE.BoxGeometry(0.4, 1.4, 0.3, 4, 8, 4).toNonIndexed();
+    const mesh = new THREE.Mesh(rawGeo);
+    const group = new THREE.Group();
+    group.add(mesh);
+
+    const rig = fitInitialHCoreRig(group);
+    const cached = buildCachedRigMesh(group);
+    expect(cached.weldGroups.length).toBeGreaterThan(0);
+
+    const { weights } = resolveSkinWeightsCached(cached, rig, { smoothIters: 3 });
+    for (const grp of cached.weldGroups.slice(0, 20)) {
+      const ref = grp[0] ?? 0;
+      for (const idx of grp.slice(1)) {
+        for (let k = 0; k < 4; k += 1) {
+          expect(weights.indices[idx * 4 + k]).toBe(weights.indices[ref * 4 + k]);
+          expect(weights.weights[idx * 4 + k] ?? 0).toBeCloseTo(weights.weights[ref * 4 + k] ?? 0, 5);
+        }
+      }
+    }
+  });
+
+  it("extracts embedded SkinnedMesh skeleton and weights instead of discarding rigged GLBs", () => {
+    const geo = new THREE.BoxGeometry(0.4, 1.6, 0.25, 2, 6, 2);
+    const count = geo.getAttribute("position").count;
+    const skinIdx = new Uint16Array(count * 4);
+    const skinW = new Float32Array(count * 4);
+    for (let v = 0; v < count; v += 1) {
+      skinIdx[v * 4] = 10; // upper_arm_L
+      skinIdx[v * 4 + 1] = 2; // chest
+      skinW[v * 4] = 0.7;
+      skinW[v * 4 + 1] = 0.3;
+    }
+    geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(skinIdx, 4));
+    geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(skinW, 4));
+
+    const bones: THREE.Bone[] = HCORE_BONE_SPECS.map((spec) => {
+      const b = new THREE.Bone();
+      b.name = spec.name;
+      b.position.set(spec.defaultHead[0], spec.defaultHead[1], spec.defaultHead[2]);
+      return b;
+    });
+    const root = new THREE.Group();
+    for (const b of bones) root.add(b);
+    const skMesh = new THREE.SkinnedMesh(geo, new THREE.MeshStandardMaterial());
+    skMesh.bind(new THREE.Skeleton(bones));
+    root.add(skMesh);
+
+    const cached = buildCachedRigMesh(root);
+    const extracted = extractEmbeddedRigFromObject(root, cached);
+    expect(extracted).not.toBeNull();
+    expect(extracted?.rig.bones).toHaveLength(24);
+    const upperArmL = extracted?.rig.bones.find((b) => b.name === "upper_arm_L");
+    expect(upperArmL?.head[0] ?? 0).toBeCloseTo(0.16, 4);
+    expect(extracted?.weights.indices[0]).toBe(10);
+    expect(extracted?.weights.weights[0] ?? 0).toBeCloseTo(0.7, 4);
   });
 });

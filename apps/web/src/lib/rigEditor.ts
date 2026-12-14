@@ -182,6 +182,7 @@ export interface CachedRigMesh {
   edgeSrc: Int32Array;
   edgeDst: Int32Array;
   vertexDegree: Float32Array;
+  weldGroups: number[][];
   slices: CachedMeshSlice[];
 }
 
@@ -808,7 +809,10 @@ export function fitRigFromMarkers(markers: RigMarkerSet, rootObject: THREE.Objec
     shoulder_L: {
       head: [
         upperChestTailPt[0] + 0.35 * (markers.shoulder_L[0] - upperChestTailPt[0]),
-        Math.min(upperChestTailPt[1], markers.shoulder_L[1]) - 0.005 * h,
+        Math.min(
+          neckTailPt[1] - 0.015 * h,
+          Math.max(upperChestTailPt[1], 0.55 * upperChestTailPt[1] + 0.45 * markers.shoulder_L[1]),
+        ),
         0.5 * (upperChestTailPt[2] + markers.shoulder_L[2]),
       ],
       tail: markers.shoulder_L,
@@ -816,7 +820,10 @@ export function fitRigFromMarkers(markers: RigMarkerSet, rootObject: THREE.Objec
     shoulder_R: {
       head: [
         upperChestTailPt[0] + 0.35 * (markers.shoulder_R[0] - upperChestTailPt[0]),
-        Math.min(upperChestTailPt[1], markers.shoulder_R[1]) - 0.005 * h,
+        Math.min(
+          neckTailPt[1] - 0.015 * h,
+          Math.max(upperChestTailPt[1], 0.55 * upperChestTailPt[1] + 0.45 * markers.shoulder_R[1]),
+        ),
         0.5 * (upperChestTailPt[2] + markers.shoulder_R[2]),
       ],
       tail: markers.shoulder_R,
@@ -951,10 +958,12 @@ export function buildCachedRigMesh(rootObject: THREE.Object3D): CachedRigMesh {
     }
   }
 
-  // Link coincident seam vertices cleanly so smoothing bridges UV splits
+  // Link coincident seam vertices cleanly so smoothing bridges UV/normal splits
+  const weldGroups: number[][] = [];
   for (const group of posKeyToVerts.values()) {
     const g0 = group[0];
     if (group.length > 1 && g0 !== undefined) {
+      weldGroups.push(group);
       for (let i = 1; i < group.length; i += 1) {
         const gi = group[i];
         if (gi !== undefined) addEdge(g0, gi);
@@ -996,8 +1005,395 @@ export function buildCachedRigMesh(rootObject: THREE.Object3D): CachedRigMesh {
     edgeSrc,
     edgeDst,
     vertexDegree,
+    weldGroups,
     slices,
   };
+}
+
+function unifyCoincidentDenseWeights(
+  dense: Float32Array,
+  nBones: number,
+  weldGroups: number[][],
+): void {
+  if (weldGroups.length === 0) return;
+  const meanRow = new Float32Array(nBones);
+  for (const group of weldGroups) {
+    const m = group.length;
+    if (m <= 1) continue;
+    meanRow.fill(0);
+    for (const v of group) {
+      const base = v * nBones;
+      for (let j = 0; j < nBones; j += 1) {
+        meanRow[j] = (meanRow[j] ?? 0) + (dense[base + j] ?? 0);
+      }
+    }
+    let rowSum = 0;
+    for (let j = 0; j < nBones; j += 1) {
+      const val = (meanRow[j] ?? 0) / m;
+      meanRow[j] = val;
+      rowSum += val;
+    }
+    const inv = rowSum > 1e-12 ? 1 / rowSum : 1 / nBones;
+    for (let j = 0; j < nBones; j += 1) {
+      meanRow[j] = (meanRow[j] ?? 0) * inv;
+    }
+    for (const v of group) {
+      const base = v * nBones;
+      for (let j = 0; j < nBones; j += 1) {
+        dense[base + j] = meanRow[j] ?? 0;
+      }
+    }
+  }
+}
+
+function denseToTop4Sparse(
+  dense: Float32Array,
+  nVerts: number,
+  nBones: number,
+  minWeight = 0.01,
+): EditorSkinWeights {
+  const indices = new Int32Array(nVerts * 4);
+  const weights = new Float32Array(nVerts * 4);
+  const candOrder = Array.from({ length: nBones }, (_, j) => j);
+
+  for (let v = 0; v < nVerts; v += 1) {
+    const base = v * nBones;
+    candOrder.sort((a, b) => (dense[base + b] ?? 0) - (dense[base + a] ?? 0));
+    let keptSum = 0;
+    for (let k = 0; k < 4; k += 1) {
+      const bId = candOrder[k] ?? 0;
+      const wVal = dense[base + bId] ?? 0;
+      const finalW = k === 0 || wVal >= minWeight ? wVal : 0;
+      indices[v * 4 + k] = bId;
+      weights[v * 4 + k] = finalW;
+      keptSum += finalW;
+    }
+    const invK = keptSum > 1e-12 ? 1 / keptSum : 1;
+    for (let k = 0; k < 4; k += 1) {
+      weights[v * 4 + k] = (weights[v * 4 + k] ?? 0) * invK;
+    }
+  }
+  return { vertexCount: nVerts, maxInfluences: 4, indices, weights };
+}
+
+function resolveCanonicalHCoreBoneName(rawName: string): string | null {
+  const cleaned = rawName.trim().replace(/^mixamorig\d*[:._-]?/i, "").replace(/^DEF-/i, "");
+  const low = cleaned.toLowerCase();
+  const exactAliases: Record<string, string> = {
+    hips: "hips",
+    pelvis: "hips",
+    root_hips: "hips",
+    spine: "spine",
+    spine_01: "spine",
+    spine01: "spine",
+    chest: "chest",
+    spine1: "chest",
+    spine_02: "chest",
+    spine02: "chest",
+    upper_chest: "upper_chest",
+    upperchest: "upper_chest",
+    spine2: "upper_chest",
+    spine_03: "upper_chest",
+    spine03: "upper_chest",
+    neck: "neck",
+    neck_01: "neck",
+    head: "head",
+    eye_l: "eye_L",
+    lefteye: "eye_L",
+    "eye.l": "eye_L",
+    eye_r: "eye_R",
+    righteye: "eye_R",
+    "eye.r": "eye_R",
+    shoulder_l: "shoulder_L",
+    leftshoulder: "shoulder_L",
+    clavicle_l: "shoulder_L",
+    "shoulder.l": "shoulder_L",
+    shoulder_r: "shoulder_R",
+    rightshoulder: "shoulder_R",
+    clavicle_r: "shoulder_R",
+    "shoulder.r": "shoulder_R",
+    upper_arm_l: "upper_arm_L",
+    upperarm_l: "upper_arm_L",
+    leftupperarm: "upper_arm_L",
+    leftarm: "upper_arm_L",
+    "upper_arm.l": "upper_arm_L",
+    upper_arm_r: "upper_arm_R",
+    upperarm_r: "upper_arm_R",
+    rightupperarm: "upper_arm_R",
+    rightarm: "upper_arm_R",
+    "upper_arm.r": "upper_arm_R",
+    lower_arm_l: "lower_arm_L",
+    lowerarm_l: "lower_arm_L",
+    leftlowerarm: "lower_arm_L",
+    leftforearm: "lower_arm_L",
+    "forearm.l": "lower_arm_L",
+    lower_arm_r: "lower_arm_R",
+    lowerarm_r: "lower_arm_R",
+    rightlowerarm: "lower_arm_R",
+    rightforearm: "lower_arm_R",
+    "forearm.r": "lower_arm_R",
+    hand_l: "hand_L",
+    lefthand: "hand_L",
+    "hand.l": "hand_L",
+    hand_r: "hand_R",
+    righthand: "hand_R",
+    "hand.r": "hand_R",
+    upper_leg_l: "upper_leg_L",
+    leftupperleg: "upper_leg_L",
+    leftupleg: "upper_leg_L",
+    thigh_l: "upper_leg_L",
+    "thigh.l": "upper_leg_L",
+    upper_leg_r: "upper_leg_R",
+    rightupperleg: "upper_leg_R",
+    rightupleg: "upper_leg_R",
+    thigh_r: "upper_leg_R",
+    "thigh.r": "upper_leg_R",
+    lower_leg_l: "lower_leg_L",
+    leftlowerleg: "lower_leg_L",
+    leftleg: "lower_leg_L",
+    calf_l: "lower_leg_L",
+    "shin.l": "lower_leg_L",
+    lower_leg_r: "lower_leg_R",
+    rightlowerleg: "lower_leg_R",
+    rightleg: "lower_leg_R",
+    calf_r: "lower_leg_R",
+    "shin.r": "lower_leg_R",
+    foot_l: "foot_L",
+    leftfoot: "foot_L",
+    "foot.l": "foot_L",
+    foot_r: "foot_R",
+    rightfoot: "foot_R",
+    "foot.r": "foot_R",
+    toe_l: "toe_L",
+    lefttoebase: "toe_L",
+    lefttoes: "toe_L",
+    ball_l: "toe_L",
+    "toe.l": "toe_L",
+    toe_r: "toe_R",
+    righttoebase: "toe_R",
+    righttoes: "toe_R",
+    ball_r: "toe_R",
+    "toe.r": "toe_R",
+  };
+  return exactAliases[low] ?? null;
+}
+
+export function extractEmbeddedRigFromObject(
+  rootObject: THREE.Object3D,
+  cached: CachedRigMesh,
+): { rig: EditorRig; weights: EditorSkinWeights } | null {
+  rootObject.updateMatrixWorld(true);
+
+  const skinnedMeshes: THREE.SkinnedMesh[] = [];
+  rootObject.traverse((child) => {
+    if (child instanceof THREE.SkinnedMesh && child.skeleton && child.skeleton.bones.length >= 10) {
+      skinnedMeshes.push(child);
+    }
+  });
+  if (skinnedMeshes.length === 0) return null;
+
+  const hcoreNameToId = new Map(HCORE_BONE_SPECS.map((s) => [s.name, s.id]));
+  const primaryMesh = skinnedMeshes[0];
+  if (!primaryMesh) return null;
+
+  const boneHeadsWorld = new Map<number, Vec3>();
+  const boneObjByHCoreId = new Map<number, THREE.Bone>();
+  const worldPos = new THREE.Vector3();
+
+  for (const skMesh of skinnedMeshes) {
+    for (const b of skMesh.skeleton.bones) {
+      const canonName = resolveCanonicalHCoreBoneName(b.name);
+      if (!canonName) continue;
+      const hId = hcoreNameToId.get(canonName);
+      if (hId === undefined || boneHeadsWorld.has(hId)) continue;
+      b.getWorldPosition(worldPos);
+      boneHeadsWorld.set(hId, [worldPos.x, worldPos.y, worldPos.z]);
+      boneObjByHCoreId.set(hId, b);
+    }
+  }
+
+  // Must cover core humanoid hierarchy to adopt embedded rig cleanly
+  const requiredNames = ["hips", "spine", "head", "upper_arm_L", "upper_arm_R", "upper_leg_L", "upper_leg_R"];
+  for (const req of requiredNames) {
+    const reqId = hcoreNameToId.get(req);
+    if (reqId === undefined || !boneHeadsWorld.has(reqId)) {
+      return null;
+    }
+  }
+
+  // Direct children lookup for deriving joint tails from connected child heads
+  const childrenMap = new Map<string, string[]>();
+  for (const spec of HCORE_BONE_SPECS) {
+    if (spec.parent) {
+      const list = childrenMap.get(spec.parent) ?? [];
+      list.push(spec.name);
+      childrenMap.set(spec.parent, list);
+    }
+  }
+
+  const headOfName = (name: string): Vec3 | null => {
+    const id = hcoreNameToId.get(name);
+    return id !== undefined ? (boneHeadsWorld.get(id) ?? null) : null;
+  };
+
+  // Fill any missing optional bones (e.g. eye_L/R or upper_chest) gracefully
+  const hipsHead = headOfName("hips") ?? [0, 0.96, 0];
+  const headHead = headOfName("head") ?? [0, 1.54, 0];
+  const h = Math.max(cached.bboxMax[1] - cached.bboxMin[1], 0.5);
+
+  const resolvedHeads: Vec3[] = HCORE_BONE_SPECS.map((spec) => {
+    const direct = boneHeadsWorld.get(spec.id);
+    if (direct) return direct;
+    if (spec.name === "eye_L" || spec.name === "eye_R") {
+      const sign = spec.side === "L" ? 1 : -1;
+      return [headHead[0] + sign * 0.02 * h, headHead[1] + 0.04 * h, headHead[2] + 0.05 * h];
+    }
+    const parentPt = spec.parent ? headOfName(spec.parent) : null;
+    if (parentPt) return [...parentPt];
+    return [...hipsHead];
+  });
+
+  const resolvedTails: Vec3[] = HCORE_BONE_SPECS.map((spec, idx) => {
+    const myHead = resolvedHeads[idx] ?? [...spec.defaultHead];
+    const directChildren = childrenMap.get(spec.name) ?? [];
+    for (const childName of directChildren) {
+      if (childName.startsWith("eye_")) continue;
+      const cId = hcoreNameToId.get(childName);
+      if (cId !== undefined && boneHeadsWorld.has(cId)) {
+        const cHead = resolvedHeads[cId] ?? myHead;
+        const d = Math.hypot(cHead[0] - myHead[0], cHead[1] - myHead[1], cHead[2] - myHead[2]);
+        if (d > 1e-4) return cHead;
+      }
+    }
+    // Leaf bone tail along parent->head direction (or bone local +Y axis)
+    if (spec.name === "eye_L" || spec.name === "eye_R") {
+      return [myHead[0], myHead[1], myHead[2] + 0.025 * h];
+    }
+    const bObj = boneObjByHCoreId.get(spec.id);
+    if (spec.parent) {
+      const pId = hcoreNameToId.get(spec.parent);
+      const pHead = pId !== undefined ? resolvedHeads[pId] : undefined;
+      if (pHead) {
+        const dx = myHead[0] - pHead[0];
+        const dy = myHead[1] - pHead[1];
+        const dz = myHead[2] - pHead[2];
+        const len = Math.hypot(dx, dy, dz);
+        if (len > 1e-4) {
+          const ext = spec.name === "head" ? 0.085 * h : spec.name.startsWith("toe_") ? 0.035 * h : 0.05 * h;
+          return [myHead[0] + (dx / len) * ext, myHead[1] + (dy / len) * ext, myHead[2] + (dz / len) * ext];
+        }
+      }
+    }
+    if (bObj) {
+      const q = new THREE.Quaternion();
+      bObj.getWorldQuaternion(q);
+      const yAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+      const ext = 0.05 * h;
+      return [myHead[0] + yAxis.x * ext, myHead[1] + yAxis.y * ext, myHead[2] + yAxis.z * ext];
+    }
+    return [myHead[0], myHead[1] + 0.05 * h, myHead[2]];
+  });
+
+  const rig: EditorRig = {
+    template: "H-Core",
+    bones: HCORE_BONE_SPECS.map((spec, idx) => ({
+      id: spec.id,
+      name: spec.name,
+      displayName: spec.name,
+      parent: spec.parent,
+      side: spec.side,
+      region: spec.region,
+      head: resolvedHeads[idx] ?? [...spec.defaultHead],
+      tail: resolvedTails[idx] ?? [...spec.defaultTail],
+      rollDeg: 0,
+      confidence: 0.96,
+    })),
+  };
+
+  // Map per-vertex skinIndex + skinWeight across slices into dense [V, 24], bridging unmapped children to ancestors
+  const nVerts = cached.vertexCount;
+  const nBones = HCORE_BONE_SPECS.length;
+  const dense = new Float32Array(nVerts * nBones);
+
+  const meshByIndex = new Map<THREE.Mesh, number>();
+  let mPtr = 0;
+  rootObject.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.geometry?.getAttribute("position")) {
+      meshByIndex.set(child, mPtr);
+      mPtr += 1;
+    }
+  });
+
+  const sliceByMeshIdx = new Map(cached.slices.map((s) => [s.meshIndex, s]));
+  for (const skMesh of skinnedMeshes) {
+    const mIdx = meshByIndex.get(skMesh);
+    const slice = mIdx !== undefined ? sliceByMeshIdx.get(mIdx) : undefined;
+    if (!slice) continue;
+
+    const skinIdxAttr = skMesh.geometry.getAttribute("skinIndex");
+    const skinWAttr = skMesh.geometry.getAttribute("skinWeight");
+    if (!skinIdxAttr || !skinWAttr) continue;
+
+    const skBones = skMesh.skeleton.bones;
+    const boneToHCore = new Int32Array(skBones.length);
+    for (let j = 0; j < skBones.length; j += 1) {
+      let cur: THREE.Object3D | null = skBones[j] ?? null;
+      let mappedId = 0; // root hips fallback
+      while (cur) {
+        if (cur instanceof THREE.Bone) {
+          const canon = resolveCanonicalHCoreBoneName(cur.name);
+          if (canon) {
+            const cId = hcoreNameToId.get(canon);
+            if (cId !== undefined) {
+              mappedId = cId;
+              break;
+            }
+          }
+        }
+        cur = cur.parent;
+      }
+      boneToHCore[j] = mappedId;
+    }
+
+    for (let i = 0; i < slice.vertexCount; i += 1) {
+      const gi = slice.vertexOffset + i;
+      const base = gi * nBones;
+      const idx4 = [
+        Math.round(skinIdxAttr.getX(i)),
+        Math.round(skinIdxAttr.getY(i)),
+        Math.round(skinIdxAttr.getZ(i)),
+        Math.round(skinIdxAttr.getW(i)),
+      ];
+      const w4 = [
+        Math.max(0, skinWAttr.getX(i)),
+        Math.max(0, skinWAttr.getY(i)),
+        Math.max(0, skinWAttr.getZ(i)),
+        Math.max(0, skinWAttr.getW(i)),
+      ];
+      let sum = 0;
+      for (let k = 0; k < 4; k += 1) {
+        const wVal = w4[k] ?? 0;
+        const jRaw = idx4[k] ?? 0;
+        if (wVal > 0 && jRaw >= 0 && jRaw < boneToHCore.length) {
+          const hId = boneToHCore[jRaw] ?? 0;
+          dense[base + hId] = (dense[base + hId] ?? 0) + wVal;
+          sum += wVal;
+        }
+      }
+      if (sum > 1e-12) {
+        const inv = 1 / sum;
+        for (let hId = 0; hId < nBones; hId += 1) {
+          dense[base + hId] = (dense[base + hId] ?? 0) * inv;
+        }
+      } else {
+        dense[base] = 1;
+      }
+    }
+  }
+
+  unifyCoincidentDenseWeights(dense, nBones, cached.weldGroups);
+  const weights = denseToTop4Sparse(dense, nVerts, nBones, 0.005);
+  return { rig, weights };
 }
 
 export function resolveSkinWeightsCached(
@@ -1064,6 +1460,7 @@ export function resolveSkinWeightsCached(
 
   if (smoothIters > 0 && cached.edgeSrc.length > 0) {
     const accum = new Float32Array(nVerts * nBones);
+    unifyCoincidentDenseWeights(dense, nBones, cached.weldGroups);
     for (let it = 0; it < smoothIters; it += 1) {
       accum.fill(0);
       for (let e = 0; e < cached.edgeSrc.length; e += 1) {
@@ -1089,35 +1486,16 @@ export function resolveSkinWeightsCached(
           dense[base + j] = (dense[base + j] ?? 0) * invSum;
         }
       }
+      unifyCoincidentDenseWeights(dense, nBones, cached.weldGroups);
     }
+  } else {
+    unifyCoincidentDenseWeights(dense, nBones, cached.weldGroups);
   }
 
-  const indices = new Int32Array(nVerts * 4);
-  const weights = new Float32Array(nVerts * 4);
-  const candOrder = new Array<number>(nBones);
-  for (let j = 0; j < nBones; j += 1) candOrder[j] = j;
-
-  for (let v = 0; v < nVerts; v += 1) {
-    const base = v * nBones;
-    candOrder.sort((a, b) => (dense[base + b] ?? 0) - (dense[base + a] ?? 0));
-    let keptSum = 0;
-    for (let k = 0; k < 4; k += 1) {
-      const bId = candOrder[k] ?? 0;
-      const wVal = dense[base + bId] ?? 0;
-      const finalW = k === 0 || wVal >= 0.01 ? wVal : 0;
-      indices[v * 4 + k] = bId;
-      weights[v * 4 + k] = finalW;
-      keptSum += finalW;
-    }
-    const invK = keptSum > 1e-12 ? 1 / keptSum : 1;
-    for (let k = 0; k < 4; k += 1) {
-      weights[v * 4 + k] = (weights[v * 4 + k] ?? 0) * invK;
-    }
-  }
-
+  const sparse = denseToTop4Sparse(dense, nVerts, nBones, 0.01);
   const t1 = typeof performance !== "undefined" ? performance.now() : Date.now();
   return {
-    weights: { vertexCount: nVerts, maxInfluences: 4, indices, weights },
+    weights: sparse,
     elapsedMs: Math.max(0, t1 - t0),
   };
 }
@@ -1304,27 +1682,11 @@ export function smoothRigWeights(
       for (let j = 0; j < nBones; j += 1) {
         dense[base + j] = (dense[base + j] ?? 0) * invSum;
       }
+      unifyCoincidentDenseWeights(dense, nBones, cached.weldGroups);
     }
+    unifyCoincidentDenseWeights(dense, nBones, cached.weldGroups);
   }
-
-  const outIdx = new Int32Array(nVerts * 4);
-  const outW = new Float32Array(nVerts * 4);
-  const order = Array.from({ length: nBones }, (_, j) => j);
-  for (let v = 0; v < nVerts; v += 1) {
-    const base = v * nBones;
-    order.sort((a, b) => (dense[base + b] ?? 0) - (dense[base + a] ?? 0));
-    let s = 0;
-    for (let k = 0; k < 4; k += 1) {
-      const ordK = order[k] ?? 0;
-      const wOrd = dense[base + ordK] ?? 0;
-      outIdx[v * 4 + k] = ordK;
-      outW[v * 4 + k] = wOrd;
-      s += wOrd;
-    }
-    const inv = s > 1e-12 ? 1 / s : 1;
-    for (let k = 0; k < 4; k += 1) outW[v * 4 + k] = (outW[v * 4 + k] ?? 0) * inv;
-  }
-  return normalizeRigWeights({ vertexCount: nVerts, maxInfluences: 4, indices: outIdx, weights: outW });
+  return denseToTop4Sparse(dense, nVerts, nBones, 0.005);
 }
 
 export function mirrorRigWeights(

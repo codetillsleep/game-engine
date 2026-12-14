@@ -149,3 +149,34 @@ def test_geodesic_voxel_binding_separates_adjacent_limbs_and_passes_validators()
             right_leak += 1
     assert left_dom > 0.85 * len(calf_indices)
     assert right_leak == 0
+
+
+def test_refine_skin_weights_unifies_coincident_split_normal_vertices() -> None:
+    box = trimesh.creation.box(extents=[0.4, 1.2, 0.3]).subdivide()
+    orig_v = np.asarray(box.vertices, dtype=np.float32)
+    orig_f = np.asarray(box.faces, dtype=np.int32)
+    # Convert to flat-shaded triangle soup (every face corner has its own duplicate vertex)
+    split_verts = orig_v[orig_f.reshape(-1)]
+    split_faces = np.arange(split_verts.shape[0], dtype=np.int32).reshape(-1, 3)
+
+    rng = np.random.default_rng(123)
+    noisy_dense = rng.uniform(0.01, 1.0, size=(split_verts.shape[0], 24)).astype(np.float32)
+    refined = refine_skin_weights(
+        noisy_dense,
+        split_faces,
+        vertices=split_verts,
+        max_influences=4,
+        smooth_iters=2,
+    )
+
+    coords = np.round(split_verts.astype(np.float64) * 1e4).astype(np.int64)
+    _, inv, counts = np.unique(coords, axis=0, return_inverse=True, return_counts=True)
+    dup_clusters = np.flatnonzero(counts > 1)
+    assert dup_clusters.size > 0
+    for cid in dup_clusters[:25]:
+        members = np.flatnonzero(inv == cid)
+        ref_idx = refined.indices[members[0]]
+        ref_w = refined.weights[members[0]]
+        for m in members[1:]:
+            assert np.array_equal(refined.indices[m], ref_idx)
+            assert np.allclose(refined.weights[m], ref_w, atol=1e-7)

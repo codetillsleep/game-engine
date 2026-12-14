@@ -6,6 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from rigcore.schema import Rig, SparseSkinWeights
+from rigcore.skin_refine import laplacian_smooth_weights
 
 
 def _point_to_segment_distances(
@@ -72,27 +73,20 @@ def compute_classical_skin_weights(
     dense /= row_sums
 
     if smooth_iters > 0 and faces32.ndim == 2 and faces32.shape[0] > 0:
-        e01 = faces32[:, [0, 1]]
-        e12 = faces32[:, [1, 2]]
-        e20 = faces32[:, [2, 0]]
-        directed = np.vstack([e01, e01[:, ::-1], e12, e12[:, ::-1], e20, e20[:, ::-1]])
-        unique_edges = np.unique(directed, axis=0)
-        valid_mask = unique_edges[:, 0] != unique_edges[:, 1]
-        edges = unique_edges[valid_mask]
-
-        if edges.shape[0] > 0:
-            src_v = edges[:, 0]
-            dst_v = edges[:, 1]
-            deg = np.bincount(dst_v, minlength=n_verts).astype(np.float64)
-            has_nbr = deg > 0.0
-            safe_deg = np.maximum(deg, 1.0)[:, None]
-
-            for _ in range(smooth_iters):
-                nbr_sum = np.zeros_like(dense)
-                np.add.at(nbr_sum, dst_v, dense[src_v])
-                nbr_mean = nbr_sum / safe_deg
-                blended = np.where(has_nbr[:, None], 0.55 * dense + 0.45 * nbr_mean, dense)
-                dense = blended / np.maximum(np.sum(blended, axis=1, keepdims=True), 1e-12)
+        dense = laplacian_smooth_weights(
+            dense,
+            faces32,
+            vertices=verts64,
+            iterations=smooth_iters,
+            alpha=0.45,
+        )
+    else:
+        dense = laplacian_smooth_weights(
+            dense,
+            faces32,
+            vertices=verts64,
+            iterations=0,
+        )
 
     k_out = min(max_influences, n_bones)
     best_cols = np.argpartition(-dense, kth=k_out - 1, axis=1)[:, :k_out]

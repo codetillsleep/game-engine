@@ -82,6 +82,28 @@ function createOctahedralBoneGeometry(): THREE.BufferGeometry {
 
 function createVisualCloneWithVertexColors(src: THREE.Object3D): THREE.Object3D {
   const clone = cloneThreeObject(src);
+  const skinnedToReplace: THREE.SkinnedMesh[] = [];
+  clone.traverse((child) => {
+    if (child instanceof THREE.SkinnedMesh) {
+      skinnedToReplace.push(child);
+    }
+  });
+  for (const sk of skinnedToReplace) {
+    const plainGeo = sk.geometry.clone();
+    plainGeo.deleteAttribute("skinIndex");
+    plainGeo.deleteAttribute("skinWeight");
+    const plainMesh = new THREE.Mesh(plainGeo, sk.material);
+    plainMesh.name = sk.name;
+    plainMesh.position.copy(sk.position);
+    plainMesh.quaternion.copy(sk.quaternion);
+    plainMesh.scale.copy(sk.scale);
+    if (sk.parent) {
+      sk.parent.add(plainMesh);
+      sk.parent.remove(sk);
+    }
+    sk.geometry.dispose();
+  }
+
   clone.traverse((child) => {
     if (child instanceof THREE.Mesh && child.geometry) {
       const posAttr = child.geometry.getAttribute("position");
