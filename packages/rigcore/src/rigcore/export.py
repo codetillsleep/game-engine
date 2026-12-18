@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import struct
 from pathlib import Path
 from typing import Any
@@ -213,6 +214,20 @@ def export_skinned_glb(
         if bone_children:
             node_obj["children"] = bone_children
         nodes.append(node_obj)
+
+    for bone in rig.bones:
+        if bone.id in children_map:
+            continue
+        mapped_name = canonical_to_target(bone.name, target_naming) or bone.name
+        bone_len = max(math.dist(bone.head, bone.tail), 0.02)
+        tip_idx = len(nodes)
+        nodes.append(
+            {
+                "name": f"{mapped_name}_End",
+                "translation": [0.0, float(bone_len), 0.0],
+            }
+        )
+        nodes[1 + bone.id]["children"] = [tip_idx]
 
     attributes: dict[str, int] = {
         "POSITION": pos_acc,

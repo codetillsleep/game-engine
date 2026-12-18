@@ -9,12 +9,20 @@ import {
   PerspectiveCamera,
   TransformControls,
 } from "@react-three/drei";
-import { useThree } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import { type ComponentRef, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import {
+  type AnimationPlaybackParams,
+  computeRigRestProfile,
+  DEFAULT_ANIMATION_PARAMS,
+  evaluateRigAnimationPose,
+  type RigAnimationClip,
+} from "@/lib/rigAnimations";
+import {
   type CachedRigMesh,
   computeConfidenceHeatmapColors,
+  computeSmoothWeldedNormals,
   computeWeightHeatmapColors,
   type EditorRig,
   type EditorSkinWeights,
@@ -28,6 +36,18 @@ import {
 import { BLENDER_ORBIT_CONFIG, cloneThreeObject } from "@/lib/viewport";
 
 export type RigEditorMode = "markers" | "edit" | "pose" | "weights";
+export type RigCameraPresetView = "front" | "side" | "three_quarter" | "reset";
+
+interface CachedSliceBinding {
+  vertexOffset: number;
+  vertexCount: number;
+  invMat: THREE.Matrix4;
+  invNormMat: THREE.Matrix3;
+  posAttr: THREE.BufferAttribute;
+  normAttr: THREE.BufferAttribute;
+  colAttr: THREE.BufferAttribute;
+  geometry: THREE.BufferGeometry;
+}
 
 interface RigSceneProps {
   sourceObject: THREE.Object3D;
@@ -36,7 +56,16 @@ interface RigSceneProps {
   weights: EditorSkinWeights;
   poseRotations: FkPoseMap;
   mode: RigEditorMode;
+  activeClip?: RigAnimationClip | null;
+  animationParams?: AnimationPlaybackParams;
+  isPlaying?: boolean;
+  manualPhase?: number;
+  onPhaseChange?: (phase01: number) => void;
+  wireframe?: boolean;
+  studioTheme?: "light" | "dark";
+  cameraPreset?: { view: RigCameraPresetView; nonce: number } | null;
   markers?: RigMarkerSet;
+  visibleMarkerIds?: readonly RigMarkerId[];
   selectedMarkerId?: RigMarkerId;
   selectedBoneName: string;
   selectedEndpoint: "head" | "tail";
@@ -44,6 +73,7 @@ interface RigSceneProps {
   showHeatmap: boolean;
   confidenceOverlay: boolean;
   confidenceThreshold: number;
+  dqsBlend?: number;
   onSelectBone: (boneName: string) => void;
   onSelectMarker?: (id: RigMarkerId) => void;
   onMoveMarker?: (id: RigMarkerId, pos: Vec3) => void;
@@ -109,14 +139,14 @@ function createVisualCloneWithVertexColors(src: THREE.Object3D): THREE.Object3D 
       const posAttr = child.geometry.getAttribute("position");
       if (posAttr && !child.geometry.getAttribute("color")) {
         const white = new Float32Array(posAttr.count * 3);
-        white.fill(0.76);
+        white.fill(0.86);
         child.geometry.setAttribute("color", new THREE.BufferAttribute(white, 3));
       }
       const mat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         vertexColors: true,
-        roughness: 0.52,
-        metalness: 0.08,
+        roughness: 0.36,
+        metalness: 0.04,
         side: THREE.DoubleSide,
       });
       if (Array.isArray(child.material)) {
@@ -125,6 +155,8 @@ function createVisualCloneWithVertexColors(src: THREE.Object3D): THREE.Object3D 
         child.material.dispose();
       }
       child.material = mat;
+      child.castShadow = true;
+      child.receiveShadow = true;
     }
   });
   return clone;
@@ -137,7 +169,16 @@ export function RigScene({
   weights,
   poseRotations,
   mode,
+  activeClip = null,
+  animationParams = DEFAULT_ANIMATION_PARAMS,
+  isPlaying = false,
+  manualPhase = 0,
+  onPhaseChange,
+  wireframe = false,
+  studioTheme = "light",
+  cameraPreset = null,
   markers,
+  visibleMarkerIds,
   selectedMarkerId,
   selectedBoneName,
   selectedEndpoint,
@@ -145,6 +186,7 @@ export function RigScene({
   showHeatmap,
   confidenceOverlay,
   confidenceThreshold,
+  dqsBlend = 0,
   onSelectBone,
   onSelectMarker,
   onMoveMarker,
@@ -158,6 +200,32 @@ export function RigScene({
   const [draggingMarkerId, setDraggingMarkerId] = useState<RigMarkerId | null>(null);
   const dragPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0));
   const raycasterRef = useRef<THREE.Raycaster>(new THREE.Raycaster());
+
+  const sliceBindingsRef = useRef<CachedSliceBinding[]>([]);
+  const jointRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const haloRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const boneBodyRefs = useRef<Array<THREE.Group | null>>([]);
+
+  const smoothNormalsBuf = useMemo(
+    () => new Float32Array(cachedMesh.vertexCount * 3),
+    [cachedMesh.vertexCount],
+  );
+  const weldNormScratch = useMemo(
+    () => new Float32Array(cachedMesh.weldedVertexCount * 3),
+    [cachedMesh.weldedVertexCount],
+  );
+
+  const phaseRef = useRef<number>(manualPhase);
+  const lastPhaseEmitRef = useRef<number>(0);
+  const scratchRef = useRef({
+    tmp: new THREE.Vector3(),
+    normTmp: new THREE.Vector3(),
+    vH: new THREE.Vector3(),
+    vT: new THREE.Vector3(),
+    dir: new THREE.Vector3(),
+    upY: new THREE.Vector3(0, 1, 0),
+    quat: new THREE.Quaternion(),
+  });
 
   const boneGeometry = useMemo(() => createOctahedralBoneGeometry(), []);
   const boneEdgesGeometry = useMemo(() => new THREE.EdgesGeometry(boneGeometry), [boneGeometry]);
@@ -189,6 +257,57 @@ export function RigScene({
     };
   }, [displayObject]);
 
+  // Prebind mesh slice BufferAttributes for zero-allocation 60fps playback updates
+  useEffect(() => {
+    const meshes: THREE.Mesh[] = [];
+    displayObject.updateMatrixWorld(true);
+    displayObject.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.geometry) {
+        meshes.push(child);
+      }
+    });
+    const bindings: CachedSliceBinding[] = [];
+    for (const slice of cachedMesh.slices) {
+      const m = meshes[slice.meshIndex];
+      if (!m) continue;
+      const posAttr = m.geometry.getAttribute("position") as THREE.BufferAttribute | undefined;
+      const colAttr = m.geometry.getAttribute("color") as THREE.BufferAttribute | undefined;
+      if (!posAttr || !colAttr) continue;
+      let normAttr = m.geometry.getAttribute("normal") as THREE.BufferAttribute | undefined;
+      if (!normAttr || normAttr.count !== slice.vertexCount) {
+        normAttr = new THREE.BufferAttribute(new Float32Array(slice.vertexCount * 3), 3);
+        m.geometry.setAttribute("normal", normAttr);
+      }
+      const invMat = new THREE.Matrix4().copy(m.matrixWorld).invert();
+      bindings.push({
+        vertexOffset: slice.vertexOffset,
+        vertexCount: slice.vertexCount,
+        invMat,
+        invNormMat: new THREE.Matrix3().getNormalMatrix(invMat),
+        posAttr,
+        normAttr,
+        colAttr,
+        geometry: m.geometry,
+      });
+    }
+    sliceBindingsRef.current = bindings;
+  }, [displayObject, cachedMesh.slices]);
+
+  // Toggle wireframe cleanly on all display materials
+  useEffect(() => {
+    displayObject.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const mat of mats) {
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            mat.wireframe = wireframe;
+            mat.needsUpdate = true;
+          }
+        }
+      }
+    });
+  }, [displayObject, wireframe]);
+
   // Center camera cleanly on loaded character bbox (straight Front View in markers mode)
   useEffect(() => {
     const center = new THREE.Vector3(
@@ -200,13 +319,35 @@ export function RigScene({
     if (mode === "markers") {
       camera.position.set(center.x, center.y + dist * 0.04, center.z + dist);
     } else {
-      camera.position.set(center.x + dist * 0.35, center.y + dist * 0.2, center.z + dist);
+      camera.position.set(center.x + dist * 0.35, center.y + dist * 0.16, center.z + dist);
     }
     if (orbitRef.current) {
       orbitRef.current.target.copy(center);
       orbitRef.current.update();
     }
   }, [cachedMesh, camera, mode]);
+
+  // Snap camera on explicit camera preset triggers (Front / Side / 3-4 / Reset)
+  useEffect(() => {
+    if (!cameraPreset) return;
+    const center = new THREE.Vector3(
+      0.5 * (cachedMesh.bboxMin[0] + cachedMesh.bboxMax[0]),
+      0.5 * (cachedMesh.bboxMin[1] + cachedMesh.bboxMax[1]),
+      0.5 * (cachedMesh.bboxMin[2] + cachedMesh.bboxMax[2]),
+    );
+    const dist = Math.max(cachedMesh.bboxDiag * 1.42, 1.5);
+    if (cameraPreset.view === "front") {
+      camera.position.set(center.x, center.y + dist * 0.04, center.z + dist);
+    } else if (cameraPreset.view === "side") {
+      camera.position.set(center.x + dist, center.y + dist * 0.04, center.z);
+    } else {
+      camera.position.set(center.x + dist * 0.42, center.y + dist * 0.18, center.z + dist * 0.92);
+    }
+    if (orbitRef.current) {
+      orbitRef.current.target.copy(center);
+      orbitRef.current.update();
+    }
+  }, [cameraPreset, cachedMesh, camera]);
 
   // Direct screen-to-mesh interior midpoint dragging for Mixamo-style markers
   useEffect(() => {
@@ -253,10 +394,59 @@ export function RigScene({
     };
   }, [draggingMarkerId, onMoveMarker, gl, camera, displayObject, cachedMesh.bboxDiag]);
 
-  const fkResult = useMemo(
-    () => evaluateFkPose(cachedMesh, rig, weights, poseRotations),
-    [cachedMesh, rig, weights, poseRotations],
+  // Sync manual scrubber jumps into live phase ref when paused or switching clip
+  useEffect(() => {
+    if (!isPlaying) {
+      phaseRef.current = manualPhase;
+    }
+  }, [manualPhase, isPlaying]);
+
+  useEffect(() => {
+    phaseRef.current = 0;
+  }, [activeClip?.id]);
+
+  const clipAnimating = mode === "pose" && activeClip !== null && activeClip.id !== "t_pose";
+  const restProfile = useMemo(() => computeRigRestProfile(rig), [rig]);
+  const rigHeightScale = useMemo(
+    () => Math.max(0.25, (cachedMesh.bboxMax[1] - cachedMesh.bboxMin[1]) / 1.7),
+    [cachedMesh.bboxMax, cachedMesh.bboxMin],
   );
+
+  const fkResult = useMemo(() => {
+    if (clipAnimating && activeClip) {
+      const activePhase = isPlaying ? phaseRef.current : manualPhase;
+      const evalPose = evaluateRigAnimationPose(
+        activeClip,
+        activePhase,
+        animationParams,
+        restProfile,
+      );
+      const scaledOffset: Vec3 = [
+        evalPose.rootOffset[0] * rigHeightScale,
+        evalPose.rootOffset[1] * rigHeightScale,
+        evalPose.rootOffset[2] * rigHeightScale,
+      ];
+      return evaluateFkPose(cachedMesh, rig, weights, evalPose.rotations, scaledOffset, {
+        lockGroundToRestMinY: activeClip.id !== "t_pose" && activeClip.id !== "jump_loop",
+        clampFloorToRestMinY: activeClip.id === "jump_loop",
+        dqsBlend,
+      });
+    }
+    return evaluateFkPose(cachedMesh, rig, weights, poseRotations, undefined, { dqsBlend });
+  }, [
+    clipAnimating,
+    activeClip,
+    isPlaying,
+    manualPhase,
+    animationParams,
+    restProfile,
+    rigHeightScale,
+    cachedMesh,
+    rig,
+    weights,
+    poseRotations,
+    dqsBlend,
+  ]);
 
   const selectedBone = useMemo(
     () => rig.bones.find((b) => b.name === selectedBoneName) ?? rig.bones[0],
@@ -271,51 +461,141 @@ export function RigScene({
       return computeWeightHeatmapColors(weights, selectedBone.id);
     }
     const neutral = new Float32Array(cachedMesh.vertexCount * 3);
-    neutral.fill(0.76);
+    neutral.fill(0.86);
     return neutral;
   }, [confidenceOverlay, showHeatmap, selectedBone, rig, weights, confidenceThreshold, cachedMesh.vertexCount]);
 
-  // Write deformed world coordinates & heatmap colors into visual mesh geometry
+  // Write colors & static/manual FK pose with smooth welded normals into display mesh
   useEffect(() => {
-    const meshes: THREE.Mesh[] = [];
-    displayObject.updateMatrixWorld(true);
-    displayObject.traverse((child) => {
-      if (child instanceof THREE.Mesh && child.geometry) {
-        meshes.push(child);
+    const { tmp, normTmp } = scratchRef.current;
+    computeSmoothWeldedNormals(
+      fkResult.deformedPositions,
+      cachedMesh,
+      smoothNormalsBuf,
+      weldNormScratch,
+    );
+    for (const binding of sliceBindingsRef.current) {
+      for (let i = 0; i < binding.vertexCount; i += 1) {
+        const gi = binding.vertexOffset + i;
+        tmp
+          .set(
+            fkResult.deformedPositions[gi * 3] ?? 0,
+            fkResult.deformedPositions[gi * 3 + 1] ?? 0,
+            fkResult.deformedPositions[gi * 3 + 2] ?? 0,
+          )
+          .applyMatrix4(binding.invMat);
+        binding.posAttr.setXYZ(i, tmp.x, tmp.y, tmp.z);
+        normTmp
+          .set(
+            smoothNormalsBuf[gi * 3] ?? 0,
+            smoothNormalsBuf[gi * 3 + 1] ?? 0,
+            smoothNormalsBuf[gi * 3 + 2] ?? 1,
+          )
+          .applyMatrix3(binding.invNormMat)
+          .normalize();
+        binding.normAttr.setXYZ(i, normTmp.x, normTmp.y, normTmp.z);
+        binding.colAttr.setXYZ(
+          i,
+          colorBuffer[gi * 3] ?? 0.86,
+          colorBuffer[gi * 3 + 1] ?? 0.86,
+          colorBuffer[gi * 3 + 2] ?? 0.86,
+        );
       }
+      binding.posAttr.needsUpdate = true;
+      binding.normAttr.needsUpdate = true;
+      binding.colAttr.needsUpdate = true;
+    }
+  }, [fkResult.deformedPositions, colorBuffer, cachedMesh, smoothNormalsBuf, weldNormScratch]);
+
+  // 60fps imperative Mixamo animation loop without React state re-renders per frame
+  useFrame((state, delta) => {
+    if (!clipAnimating || !activeClip || !isPlaying) return;
+
+    const dur = Math.max(0.25, activeClip.durationSec);
+    const speed = Math.max(0.25, animationParams.overdrive);
+    phaseRef.current = (phaseRef.current + (delta * speed) / dur) % 1;
+    const nowMs = state.clock.elapsedTime * 1000;
+    if (onPhaseChange && nowMs - lastPhaseEmitRef.current > 65) {
+      lastPhaseEmitRef.current = nowMs;
+      onPhaseChange(phaseRef.current);
+    }
+
+    const evalPose = evaluateRigAnimationPose(
+      activeClip,
+      phaseRef.current,
+      animationParams,
+      restProfile,
+    );
+    const scaledOffset: Vec3 = [
+      evalPose.rootOffset[0] * rigHeightScale,
+      evalPose.rootOffset[1] * rigHeightScale,
+      evalPose.rootOffset[2] * rigHeightScale,
+    ];
+    const liveFk = evaluateFkPose(cachedMesh, rig, weights, evalPose.rotations, scaledOffset, {
+      lockGroundToRestMinY: activeClip.id !== "t_pose" && activeClip.id !== "jump_loop",
+      clampFloorToRestMinY: activeClip.id === "jump_loop",
+      dqsBlend,
     });
 
-    const tmp = new THREE.Vector3();
-    const invMat = new THREE.Matrix4();
-    for (const slice of cachedMesh.slices) {
-      const mesh = meshes[slice.meshIndex];
-      if (!mesh) continue;
-      invMat.copy(mesh.matrixWorld).invert();
-      const posAttr = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
-      const colAttr = mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
-      if (!posAttr || !colAttr) continue;
-
-      for (let i = 0; i < slice.vertexCount; i += 1) {
-        const gi = slice.vertexOffset + i;
-        tmp.set(
-          fkResult.deformedPositions[gi * 3] ?? 0,
-          fkResult.deformedPositions[gi * 3 + 1] ?? 0,
-          fkResult.deformedPositions[gi * 3 + 2] ?? 0,
-        );
-        tmp.applyMatrix4(invMat);
-        posAttr.setXYZ(i, tmp.x, tmp.y, tmp.z);
-        colAttr.setXYZ(
-          i,
-          colorBuffer[gi * 3] ?? 0.76,
-          colorBuffer[gi * 3 + 1] ?? 0.76,
-          colorBuffer[gi * 3 + 2] ?? 0.76,
-        );
+    const { tmp, normTmp, vH, vT, dir, upY, quat } = scratchRef.current;
+    computeSmoothWeldedNormals(
+      liveFk.deformedPositions,
+      cachedMesh,
+      smoothNormalsBuf,
+      weldNormScratch,
+    );
+    for (const binding of sliceBindingsRef.current) {
+      for (let i = 0; i < binding.vertexCount; i += 1) {
+        const gi = binding.vertexOffset + i;
+        tmp
+          .set(
+            liveFk.deformedPositions[gi * 3] ?? 0,
+            liveFk.deformedPositions[gi * 3 + 1] ?? 0,
+            liveFk.deformedPositions[gi * 3 + 2] ?? 0,
+          )
+          .applyMatrix4(binding.invMat);
+        binding.posAttr.setXYZ(i, tmp.x, tmp.y, tmp.z);
+        normTmp
+          .set(
+            smoothNormalsBuf[gi * 3] ?? 0,
+            smoothNormalsBuf[gi * 3 + 1] ?? 0,
+            smoothNormalsBuf[gi * 3 + 2] ?? 1,
+          )
+          .applyMatrix3(binding.invNormMat)
+          .normalize();
+        binding.normAttr.setXYZ(i, normTmp.x, normTmp.y, normTmp.z);
       }
-      posAttr.needsUpdate = true;
-      colAttr.needsUpdate = true;
-      mesh.geometry.computeVertexNormals();
+      binding.posAttr.needsUpdate = true;
+      binding.normAttr.needsUpdate = true;
     }
-  }, [displayObject, cachedMesh.slices, fkResult.deformedPositions, colorBuffer]);
+
+    if (showSkeleton) {
+      for (let idx = 0; idx < rig.bones.length; idx += 1) {
+        const h = liveFk.posedHeads[idx];
+        const t = liveFk.posedTails[idx];
+        if (!h || !t) continue;
+
+        const jMesh = jointRefs.current[idx];
+        if (jMesh) jMesh.position.set(h[0], h[1], h[2]);
+        const halo = haloRefs.current[idx];
+        if (halo) halo.position.set(h[0], h[1], h[2]);
+
+        const body = boneBodyRefs.current[idx];
+        if (body) {
+          vH.set(h[0], h[1], h[2]);
+          vT.set(t[0], t[1], t[2]);
+          dir.subVectors(vT, vH);
+          const len = Math.max(dir.length(), 0.005);
+          const thickness = Math.min(Math.max(len * 0.11, 0.008), 0.024);
+          dir.normalize();
+          quat.setFromUnitVectors(upY, dir);
+          body.position.copy(vH);
+          body.quaternion.copy(quat);
+          body.scale.set(thickness, len, thickness);
+        }
+      }
+    }
+  });
 
   // Keep gizmo proxy synced with selected endpoint when not dragging
   useEffect(() => {
@@ -328,15 +608,35 @@ export function RigScene({
     (r) => Math.abs(r[0]) + Math.abs(r[1]) + Math.abs(r[2]) < 1e-4,
   );
   const jointRadius = Math.min(Math.max(cachedMesh.bboxDiag * 0.0075, 0.008), 0.015);
+  const stageCenterX = 0.5 * (cachedMesh.bboxMin[0] + cachedMesh.bboxMax[0]);
+  const stageCenterZ = 0.5 * (cachedMesh.bboxMin[2] + cachedMesh.bboxMax[2]);
+  const stageRadius = Math.max(cachedMesh.bboxDiag * 0.34, 0.52);
+
+  const isLightStudio = studioTheme === "light";
 
   return (
     <>
-      <color attach="background" args={["#1f1f22"]} />
-      <PerspectiveCamera makeDefault fov={42} near={0.02} far={200} />
-      <hemisphereLight args={["#eef2ff", "#1e1e26", 0.5]} />
-      <ambientLight intensity={0.45} />
-      <directionalLight position={[4, 7, 5]} intensity={1.05} />
-      <directionalLight position={[-4, 3, -4]} intensity={0.4} />
+      <color attach="background" args={[isLightStudio ? "#c4c7cd" : "#1c1d22"]} />
+      <PerspectiveCamera makeDefault fov={42} near={0.02} far={Math.max(80, cachedMesh.bboxDiag * 40)} />
+      <hemisphereLight args={[isLightStudio ? "#ffffff" : "#eef2ff", isLightStudio ? "#868992" : "#1e1e26", isLightStudio ? 0.65 : 0.58]} />
+      <ambientLight intensity={isLightStudio ? 0.34 : 0.36} />
+      <directionalLight
+        position={[3.5, 6.5, 4.5]}
+        intensity={1.2}
+        castShadow={isLightStudio}
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
+        shadow-camera-left={-2.5}
+        shadow-camera-right={2.5}
+        shadow-camera-top={3.2}
+        shadow-camera-bottom={-0.8}
+        shadow-camera-near={0.5}
+        shadow-camera-far={18}
+        shadow-bias={-0.0005}
+        shadow-normalBias={0.02}
+      />
+      <directionalLight position={[-3.5, 3, 4]} intensity={0.48} />
+      <directionalLight position={[0, 4.5, -5]} intensity={0.52} />
 
       <OrbitControls
         ref={orbitRef}
@@ -351,14 +651,35 @@ export function RigScene({
       />
 
       <Grid
-        position={[0, cachedMesh.bboxMin[1] - 0.002, 0]}
+        position={[stageCenterX, cachedMesh.bboxMin[1] - 0.002, stageCenterZ]}
         args={[14, 14]}
         cellSize={0.25}
         sectionSize={1}
-        cellColor="#2c2c32"
-        sectionColor="#3f3f48"
+        cellColor={isLightStudio ? "#aaadb4" : "#2a2b32"}
+        sectionColor={isLightStudio ? "#8d9098" : "#3f414d"}
         fadeDistance={16}
       />
+
+      {/* Mixamo Soft Floor Shadow Catcher */}
+      {isLightStudio && (
+        <mesh
+          position={[stageCenterX, cachedMesh.bboxMin[1] - 0.0005, stageCenterZ]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          receiveShadow
+        >
+          <planeGeometry args={[12, 12]} />
+          <shadowMaterial transparent opacity={0.22} />
+        </mesh>
+      )}
+
+      {/* Mixamo-style Studio Stage Turntable Disc */}
+      <mesh
+        position={[stageCenterX, cachedMesh.bboxMin[1] - 0.001, stageCenterZ]}
+        rotation={[-Math.PI / 2, 0, 0]}
+      >
+        <ringGeometry args={[stageRadius * 0.88, stageRadius, 48]} />
+        <meshBasicMaterial color="#e86a42" transparent opacity={0.32} />
+      </mesh>
 
       <primitive object={displayObject} />
 
@@ -381,20 +702,29 @@ export function RigScene({
             depthTest={false}
           />
           {/* Live stick preview linking markers */}
-          {(
-            [
-              [markers.groin, markers.chin],
-              [markers.chin, markers.shoulder_L],
-              [markers.chin, markers.shoulder_R],
-              [markers.shoulder_L, markers.elbow_L],
-              [markers.elbow_L, markers.wrist_L],
-              [markers.shoulder_R, markers.elbow_R],
-              [markers.elbow_R, markers.wrist_R],
-              [markers.groin, markers.knee_L],
-              [markers.knee_L, markers.ankle_L],
-              [markers.groin, markers.knee_R],
-              [markers.knee_R, markers.ankle_R],
-            ] as const
+          {(visibleMarkerIds && visibleMarkerIds.length <= 8
+            ? ([
+                [markers.groin, markers.chin],
+                [markers.chin, markers.elbow_L],
+                [markers.elbow_L, markers.wrist_L],
+                [markers.chin, markers.elbow_R],
+                [markers.elbow_R, markers.wrist_R],
+                [markers.groin, markers.knee_L],
+                [markers.groin, markers.knee_R],
+              ] as const)
+            : ([
+                [markers.groin, markers.chin],
+                [markers.chin, markers.shoulder_L],
+                [markers.chin, markers.shoulder_R],
+                [markers.shoulder_L, markers.elbow_L],
+                [markers.elbow_L, markers.wrist_L],
+                [markers.shoulder_R, markers.elbow_R],
+                [markers.elbow_R, markers.wrist_R],
+                [markers.groin, markers.knee_L],
+                [markers.knee_L, markers.ankle_L],
+                [markers.groin, markers.knee_R],
+                [markers.knee_R, markers.ankle_R],
+              ] as const)
           ).map(([a, b], idx) => (
             <Line
               key={idx}
@@ -407,7 +737,9 @@ export function RigScene({
             />
           ))}
 
-          {RIG_MARKER_SPECS.map((spec) => {
+          {RIG_MARKER_SPECS.filter(
+            (spec) => !visibleMarkerIds || visibleMarkerIds.includes(spec.id),
+          ).map((spec) => {
             const pos = markers[spec.id];
             const isSel = selectedMarkerId === spec.id || draggingMarkerId === spec.id;
             const ringR = Math.min(Math.max(cachedMesh.bboxDiag * 0.017, 0.018), 0.042);
@@ -475,6 +807,9 @@ export function RigScene({
             return (
               <group key={bone.name}>
                 <mesh
+                  ref={(el) => {
+                    jointRefs.current[idx] = el;
+                  }}
                   position={h}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -486,7 +821,12 @@ export function RigScene({
                 </mesh>
 
                 {isLowConf && (
-                  <mesh position={h}>
+                  <mesh
+                    ref={(el) => {
+                      haloRefs.current[idx] = el;
+                    }}
+                    position={h}
+                  >
                     <sphereGeometry args={[jointRadius * 2.2, 12, 12]} />
                     <meshBasicMaterial
                       color="#ef4444"
@@ -498,6 +838,9 @@ export function RigScene({
                 )}
 
                 <group
+                  ref={(el) => {
+                    boneBodyRefs.current[idx] = el;
+                  }}
                   position={h}
                   quaternion={q}
                   scale={[thickness, len, thickness]}

@@ -3528,7 +3528,13 @@ export function rotateObject90(
   const back = new THREE.Matrix4().makeTranslation(center.x, center.y, center.z);
 
   const worldTransform = back.multiply(rot).multiply(toOrigin);
-  return bakeTransformIntoObject(root, worldTransform);
+  const rotated = bakeTransformIntoObject(root, worldTransform);
+  rotated.updateMatrixWorld(true);
+  const postBox = new THREE.Box3().setFromObject(rotated);
+  if (!postBox.isEmpty() && Math.abs(postBox.min.y) > 1e-4) {
+    return bakeTransformIntoObject(rotated, new THREE.Matrix4().makeTranslation(0, -postBox.min.y, 0));
+  }
+  return rotated;
 }
 
 export function centerObjectXZ(root: THREE.Object3D): THREE.Object3D {
@@ -3538,8 +3544,70 @@ export function centerObjectXZ(root: THREE.Object3D): THREE.Object3D {
     return cloneThreeObject(root);
   }
   const center = box.getCenter(new THREE.Vector3());
-  const worldTransform = new THREE.Matrix4().makeTranslation(-center.x, 0, -center.z);
+  const worldTransform = new THREE.Matrix4().makeTranslation(-center.x, -box.min.y, -center.z);
   return bakeTransformIntoObject(root, worldTransform);
+}
+
+export function normalizeAndFloorCharacter(root: THREE.Object3D): {
+  object: THREE.Object3D;
+  scaleFactor: number;
+  originalHeight: number;
+  finalHeight: number;
+} {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  if (box.isEmpty()) {
+    return {
+      object: cloneThreeObject(root),
+      scaleFactor: 1,
+      originalHeight: 0,
+      finalHeight: 0,
+    };
+  }
+  const size = box.getSize(new THREE.Vector3());
+  const originalHeight = Math.max(size.y, 0);
+  const maxExtent = Math.max(size.x, size.y, size.z);
+  const scaleFactor =
+    maxExtent > 1e-4 && (maxExtent < 0.4 || maxExtent > 4.0)
+      ? 1.7 / maxExtent
+      : 1.0;
+
+  let hasSkinned = false;
+  root.traverse((child) => {
+    if (child instanceof THREE.SkinnedMesh) hasSkinned = true;
+  });
+
+  if (hasSkinned) {
+    const out = root;
+    if (scaleFactor !== 1) {
+      out.scale.multiplyScalar(scaleFactor);
+      out.updateMatrixWorld(true);
+    }
+    const post = new THREE.Box3().setFromObject(out);
+    const c = post.getCenter(new THREE.Vector3());
+    out.position.x -= c.x;
+    out.position.z -= c.z;
+    out.position.y -= post.min.y;
+    out.updateMatrixWorld(true);
+    return {
+      object: out,
+      scaleFactor,
+      originalHeight,
+      finalHeight: originalHeight * scaleFactor,
+    };
+  }
+
+  const center = box.getCenter(new THREE.Vector3());
+  const shiftToOrigin = new THREE.Matrix4().makeTranslation(-center.x, -box.min.y, -center.z);
+  const scaleMat = new THREE.Matrix4().makeScale(scaleFactor, scaleFactor, scaleFactor);
+  const worldTransform = scaleMat.multiply(shiftToOrigin);
+  const out = bakeTransformIntoObject(root, worldTransform);
+  return {
+    object: out,
+    scaleFactor,
+    originalHeight,
+    finalHeight: originalHeight * scaleFactor,
+  };
 }
 
 export function computeMeshIntelligence(
