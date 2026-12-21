@@ -380,4 +380,45 @@ describe("rigExport Mixamo naming, GLB skin/animation & OBJ exporter", () => {
     }
     expect(airMinY).toBeGreaterThan(0.1);
   });
+
+  it("exports a multi-clip animation pack GLB with valid skins and deduplicated indexed geometry", async () => {
+    const group = createDefaultDemoHumanoidGroup();
+    const cached = buildCachedRigMesh(group);
+    const rig = fitMixamoRigFromMarkers(estimateInitialRigMarkers(group), group, {
+      skeletonLod: "standard_65",
+    });
+    const { weights } = resolveSkinWeightsCached(cached, rig);
+    const selectedClips = ["breathing_idle", "standard_walk", "victory_cheer"].map(
+      (id) => RIG_ANIMATION_CLIPS.find((c) => c.id === id)!,
+    );
+
+    const glbBuf = await exportRiggedCharacterToGlb(group, cached, rig, weights, {
+      naming: "mixamo",
+      clips: selectedClips,
+      fps: 24,
+    });
+    const view = new DataView(glbBuf);
+    expect(view.getUint32(0, true)).toBe(0x46546c67); // 'glTF'
+    expect(view.getUint32(4, true)).toBe(2);
+    const jsonChunkLen = view.getUint32(12, true);
+    const jsonText = new TextDecoder().decode(new Uint8Array(glbBuf, 20, jsonChunkLen));
+    const gltf = JSON.parse(jsonText) as {
+      animations?: Array<{ name?: string; channels?: unknown[] }>;
+      skins?: Array<{ joints?: number[] }>;
+      meshes?: Array<{ primitives?: Array<{ indices?: number }> }>;
+    };
+
+    expect(gltf.animations?.length).toBe(3);
+    expect(gltf.animations?.map((a) => a.name)).toEqual([
+      "Breathing Idle",
+      "Standard Walk",
+      "Victory Cheer",
+    ]);
+    for (const anim of gltf.animations ?? []) {
+      expect((anim.channels ?? []).length).toBeGreaterThan(20);
+    }
+    expect(gltf.skins?.length).toBe(1);
+    expect(gltf.skins?.[0]?.joints?.length).toBe(rig.bones.length);
+    expect(gltf.meshes?.[0]?.primitives?.[0]?.indices).toBeDefined();
+  });
 });

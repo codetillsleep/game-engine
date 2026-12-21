@@ -14,8 +14,10 @@ import { type ComponentRef, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import {
   type AnimationPlaybackParams,
+  blendEvaluatedPoses,
   computeRigRestProfile,
   DEFAULT_ANIMATION_PARAMS,
+  type EvaluatedAnimationPose,
   evaluateRigAnimationPose,
   type RigAnimationClip,
 } from "@/lib/rigAnimations";
@@ -217,6 +219,13 @@ export function RigScene({
 
   const phaseRef = useRef<number>(manualPhase);
   const lastPhaseEmitRef = useRef<number>(0);
+  const lastEvaluatedPoseRef = useRef<EvaluatedAnimationPose | null>(null);
+  const prevClipIdRef = useRef<string | null>(activeClip?.id ?? null);
+  const crossfadeRef = useRef<{
+    from: EvaluatedAnimationPose;
+    elapsed: number;
+    duration: number;
+  } | null>(null);
   const scratchRef = useRef({
     tmp: new THREE.Vector3(),
     normTmp: new THREE.Vector3(),
@@ -398,12 +407,33 @@ export function RigScene({
   useEffect(() => {
     if (!isPlaying) {
       phaseRef.current = manualPhase;
+      crossfadeRef.current = null;
     }
   }, [manualPhase, isPlaying]);
 
   useEffect(() => {
+    const nextId = activeClip?.id ?? null;
+    const prevId = prevClipIdRef.current;
+    if (
+      isPlaying &&
+      prevId &&
+      nextId &&
+      prevId !== nextId &&
+      prevId !== "t_pose" &&
+      nextId !== "t_pose" &&
+      lastEvaluatedPoseRef.current
+    ) {
+      crossfadeRef.current = {
+        from: lastEvaluatedPoseRef.current,
+        elapsed: 0,
+        duration: 0.22,
+      };
+    } else {
+      crossfadeRef.current = null;
+    }
+    prevClipIdRef.current = nextId;
     phaseRef.current = 0;
-  }, [activeClip?.id]);
+  }, [activeClip?.id, isPlaying]);
 
   const clipAnimating = mode === "pose" && activeClip !== null && activeClip.id !== "t_pose";
   const restProfile = useMemo(() => computeRigRestProfile(rig), [rig]);
@@ -427,8 +457,12 @@ export function RigScene({
         evalPose.rootOffset[2] * rigHeightScale,
       ];
       return evaluateFkPose(cachedMesh, rig, weights, evalPose.rotations, scaledOffset, {
-        lockGroundToRestMinY: activeClip.id !== "t_pose" && activeClip.id !== "jump_loop",
-        clampFloorToRestMinY: activeClip.id === "jump_loop",
+        lockGroundToRestMinY: activeClip.groundMode
+          ? activeClip.groundMode === "lock"
+          : activeClip.id !== "t_pose" && activeClip.id !== "jump_loop",
+        clampFloorToRestMinY: activeClip.groundMode
+          ? activeClip.groundMode === "clamp"
+          : activeClip.id === "jump_loop",
         dqsBlend,
       });
     }
@@ -526,14 +560,29 @@ export function RigScene({
       animationParams,
       restProfile,
     );
+    let finalPose = evalPose;
+    const cf = crossfadeRef.current;
+    if (cf) {
+      cf.elapsed += Math.min(delta, 0.05);
+      if (cf.elapsed < cf.duration) {
+        finalPose = blendEvaluatedPoses(cf.from, evalPose, cf.elapsed / cf.duration);
+      } else {
+        crossfadeRef.current = null;
+      }
+    }
+    lastEvaluatedPoseRef.current = finalPose;
     const scaledOffset: Vec3 = [
-      evalPose.rootOffset[0] * rigHeightScale,
-      evalPose.rootOffset[1] * rigHeightScale,
-      evalPose.rootOffset[2] * rigHeightScale,
+      finalPose.rootOffset[0] * rigHeightScale,
+      finalPose.rootOffset[1] * rigHeightScale,
+      finalPose.rootOffset[2] * rigHeightScale,
     ];
-    const liveFk = evaluateFkPose(cachedMesh, rig, weights, evalPose.rotations, scaledOffset, {
-      lockGroundToRestMinY: activeClip.id !== "t_pose" && activeClip.id !== "jump_loop",
-      clampFloorToRestMinY: activeClip.id === "jump_loop",
+    const liveFk = evaluateFkPose(cachedMesh, rig, weights, finalPose.rotations, scaledOffset, {
+      lockGroundToRestMinY: activeClip.groundMode
+        ? activeClip.groundMode === "lock"
+        : activeClip.id !== "t_pose" && activeClip.id !== "jump_loop",
+      clampFloorToRestMinY: activeClip.groundMode
+        ? activeClip.groundMode === "clamp"
+        : activeClip.id === "jump_loop",
       dqsBlend,
     });
 

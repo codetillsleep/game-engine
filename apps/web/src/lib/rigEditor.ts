@@ -2170,26 +2170,47 @@ function denseToTop4Sparse(
   return { vertexCount: nVerts, maxInfluences: 4, indices, weights };
 }
 
-function resolveCanonicalHCoreBoneName(rawName: string): string | null {
-  const cleaned = rawName.trim().replace(/^mixamorig\d*[:._-]?/i, "").replace(/^DEF-/i, "");
+export function resolveCanonicalHCoreBoneName(rawName: string): string | null {
+  const cleaned = rawName
+    .trim()
+    .replace(/^Armature[|:/._-]/i, "")
+    .replace(/^mixamorig\d*[:._-]?/i, "")
+    .replace(/^DEF-/i, "")
+    .replace(/^ORG-/i, "")
+    .replace(/^MCH-/i, "")
+    .replace(/^Bip01[\s_-]*/i, "")
+    .replace(/^Character1_/i, "")
+    .replace(/^CC_Base_/i, "")
+    .replace(/^ValveBiped_/i, "");
   const low = cleaned.toLowerCase();
   const exactAliases: Record<string, string> = {
     hips: "hips",
+    hip: "hips",
     pelvis: "hips",
     root_hips: "hips",
     spine: "spine",
     spine_01: "spine",
     spine01: "spine",
+    lowerback: "spine",
+    abdomen: "spine",
+    waist: "spine",
     chest: "chest",
+    chest1: "chest",
+    thorax: "chest",
+    upperback: "chest",
     spine1: "chest",
     spine_02: "chest",
     spine02: "chest",
     upper_chest: "upper_chest",
     upperchest: "upper_chest",
+    chest2: "upper_chest",
     spine2: "upper_chest",
     spine_03: "upper_chest",
     spine03: "upper_chest",
+    spine3: "upper_chest",
     neck: "neck",
+    neck1: "neck",
+    lowerneck: "neck",
     neck_01: "neck",
     head: "head",
     eye_l: "eye_L",
@@ -2200,72 +2221,148 @@ function resolveCanonicalHCoreBoneName(rawName: string): string | null {
     "eye.r": "eye_R",
     shoulder_l: "shoulder_L",
     leftshoulder: "shoulder_L",
+    lcollar: "shoulder_L",
+    leftcollar: "shoulder_L",
+    lclavicle: "shoulder_L",
+    leftclavicle: "shoulder_L",
+    collar_l: "shoulder_L",
     clavicle_l: "shoulder_L",
+    "clavicle.l": "shoulder_L",
     "shoulder.l": "shoulder_L",
     shoulder_r: "shoulder_R",
     rightshoulder: "shoulder_R",
+    rcollar: "shoulder_R",
+    rightcollar: "shoulder_R",
+    rclavicle: "shoulder_R",
+    rightclavicle: "shoulder_R",
+    collar_r: "shoulder_R",
     clavicle_r: "shoulder_R",
+    "clavicle.r": "shoulder_R",
     "shoulder.r": "shoulder_R",
     upper_arm_l: "upper_arm_L",
     upperarm_l: "upper_arm_L",
     leftupperarm: "upper_arm_L",
     leftarm: "upper_arm_L",
+    lshldr: "upper_arm_L",
+    lhumerus: "upper_arm_L",
+    lupperarm: "upper_arm_L",
+    larm: "upper_arm_L",
+    l_upperarm: "upper_arm_L",
+    "upperarm.l": "upper_arm_L",
     "upper_arm.l": "upper_arm_L",
     upper_arm_r: "upper_arm_R",
     upperarm_r: "upper_arm_R",
     rightupperarm: "upper_arm_R",
     rightarm: "upper_arm_R",
+    rshldr: "upper_arm_R",
+    rhumerus: "upper_arm_R",
+    rupperarm: "upper_arm_R",
+    rarm: "upper_arm_R",
+    r_upperarm: "upper_arm_R",
+    "upperarm.r": "upper_arm_R",
     "upper_arm.r": "upper_arm_R",
     lower_arm_l: "lower_arm_L",
     lowerarm_l: "lower_arm_L",
     leftlowerarm: "lower_arm_L",
     leftforearm: "lower_arm_L",
+    lforearm: "lower_arm_L",
+    lradius: "lower_arm_L",
+    llowerarm: "lower_arm_L",
+    l_forearm: "lower_arm_L",
+    "lowerarm.l": "lower_arm_L",
     "forearm.l": "lower_arm_L",
     lower_arm_r: "lower_arm_R",
     lowerarm_r: "lower_arm_R",
     rightlowerarm: "lower_arm_R",
     rightforearm: "lower_arm_R",
+    rforearm: "lower_arm_R",
+    rradius: "lower_arm_R",
+    rlowerarm: "lower_arm_R",
+    r_forearm: "lower_arm_R",
+    "lowerarm.r": "lower_arm_R",
     "forearm.r": "lower_arm_R",
     hand_l: "hand_L",
     lefthand: "hand_L",
+    lhand: "hand_L",
+    lwrist: "hand_L",
+    l_hand: "hand_L",
     "hand.l": "hand_L",
     hand_r: "hand_R",
     righthand: "hand_R",
+    rhand: "hand_R",
+    rwrist: "hand_R",
+    r_hand: "hand_R",
     "hand.r": "hand_R",
     upper_leg_l: "upper_leg_L",
     leftupperleg: "upper_leg_L",
     leftupleg: "upper_leg_L",
+    lhipjoint: "upper_leg_L",
+    lthigh: "upper_leg_L",
+    lfemur: "upper_leg_L",
+    lupperleg: "upper_leg_L",
+    l_thigh: "upper_leg_L",
     thigh_l: "upper_leg_L",
     "thigh.l": "upper_leg_L",
     upper_leg_r: "upper_leg_R",
     rightupperleg: "upper_leg_R",
     rightupleg: "upper_leg_R",
+    rhipjoint: "upper_leg_R",
+    rthigh: "upper_leg_R",
+    rfemur: "upper_leg_R",
+    rupperleg: "upper_leg_R",
+    r_thigh: "upper_leg_R",
     thigh_r: "upper_leg_R",
     "thigh.r": "upper_leg_R",
     lower_leg_l: "lower_leg_L",
     leftlowerleg: "lower_leg_L",
     leftleg: "lower_leg_L",
+    lshin: "lower_leg_L",
+    ltibia: "lower_leg_L",
+    lknee: "lower_leg_L",
+    llowerleg: "lower_leg_L",
+    l_calf: "lower_leg_L",
+    l_shin: "lower_leg_L",
     calf_l: "lower_leg_L",
     "shin.l": "lower_leg_L",
     lower_leg_r: "lower_leg_R",
     rightlowerleg: "lower_leg_R",
     rightleg: "lower_leg_R",
+    rshin: "lower_leg_R",
+    rtibia: "lower_leg_R",
+    rknee: "lower_leg_R",
+    rlowerleg: "lower_leg_R",
+    r_calf: "lower_leg_R",
+    r_shin: "lower_leg_R",
     calf_r: "lower_leg_R",
     "shin.r": "lower_leg_R",
     foot_l: "foot_L",
     leftfoot: "foot_L",
+    lfoot: "foot_L",
+    lankle: "foot_L",
+    l_foot: "foot_L",
     "foot.l": "foot_L",
     foot_r: "foot_R",
     rightfoot: "foot_R",
+    rfoot: "foot_R",
+    rankle: "foot_R",
+    r_foot: "foot_R",
     "foot.r": "foot_R",
     toe_l: "toe_L",
     lefttoebase: "toe_L",
     lefttoes: "toe_L",
+    ltoe: "toe_L",
+    ltoes: "toe_L",
+    lfoottoe: "toe_L",
+    l_toe: "toe_L",
     ball_l: "toe_L",
     "toe.l": "toe_L",
     toe_r: "toe_R",
     righttoebase: "toe_R",
     righttoes: "toe_R",
+    rtoe: "toe_R",
+    rtoes: "toe_R",
+    rfoottoe: "toe_R",
+    r_toe: "toe_R",
     ball_r: "toe_R",
     "toe.r": "toe_R",
   };
@@ -2287,10 +2384,15 @@ function resolveCanonicalHCoreBoneName(rawName: string): string | null {
         exactAliases[target] = target;
         exactAliases[`${sideMix}hand${fCanon}${ph}`] = target;
         exactAliases[`${sideMix}${fCanon}${ph}`] = target;
+        exactAliases[`${sideUe}${fCanon}${ph}`] = target;
+        exactAliases[`${sideUe}hand${fCanon}${ph}`] = target;
+        exactAliases[`${sideUe}_${fCanon}_${ph}`] = target;
         exactAliases[`${sideMix}${fUnity}${unityPh[ph - 1]}`] = target;
         exactAliases[`${fUe}_0${ph}_${sideUe}`] = target;
         exactAliases[`${fUe}${ph}.${sideUe}`] = target;
         exactAliases[`${fCanon}.${ph}.${sideUe}`] = target;
+        exactAliases[`${fCanon}.0${ph}.${sideUe}`] = target;
+        exactAliases[`f_${fCanon}.0${ph}.${sideUe}`] = target;
       }
     }
   }
@@ -3219,6 +3321,9 @@ export function resolveSkinWeightsCached(
 
   const maxRadiusForBone = (name: string, boneLen: number): number => {
     if (name.includes("_hand_")) {
+      if (name.endsWith("_1")) {
+        return Math.min(0.017 * diag, Math.max(0.006 * diag, 0.90 * boneLen));
+      }
       return Math.min(0.012 * diag, Math.max(0.004 * diag, 0.65 * boneLen));
     }
     if (name.startsWith("hand_")) {
@@ -3234,10 +3339,13 @@ export function resolveSkinWeightsCached(
       return Math.min(0.042 * diag, Math.max(0.018 * diag, 0.42 * boneLen));
     }
     if (name.startsWith("shoulder_")) {
-      return Math.min(0.054 * diag, Math.max(0.026 * diag, 0.48 * boneLen));
+      return Math.min(0.064 * diag, Math.max(0.030 * diag, 0.56 * boneLen));
     }
-    if (name.startsWith("upper_arm_") || name.startsWith("lower_arm_")) {
-      return Math.min(0.052 * diag, Math.max(0.020 * diag, 0.26 * boneLen));
+    if (name.startsWith("upper_arm_")) {
+      return Math.min(0.062 * diag, Math.max(0.024 * diag, 0.34 * boneLen));
+    }
+    if (name.startsWith("lower_arm_")) {
+      return Math.min(0.054 * diag, Math.max(0.020 * diag, 0.28 * boneLen));
     }
     if (name === "neck") {
       return Math.min(0.036 * diag, Math.max(0.018 * diag, 0.72 * boneLen));
@@ -3636,7 +3744,7 @@ export function resolveSkinWeightsCached(
       clavMidDampR[w] = cR;
     }
 
-    const handFreezeIter = hasFingerBones ? 3 : 4;
+    const handFreezeIter = hasFingerBones ? 5 : 4;
 
     const nextWeld = new Float32Array(wCount * nBones);
     for (let it = 0; it < smoothPasses; it += 1) {

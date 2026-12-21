@@ -1,7 +1,7 @@
 "use client";
 
 import { Canvas } from "@react-three/fiber";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { AutoRiggerModal, type AutoRiggerStep } from "@/components/rig/AutoRiggerModal";
 import { type RigCameraPresetView, RigScene } from "@/components/rig/RigScene";
@@ -38,6 +38,17 @@ import {
   type TargetBoneNaming,
 } from "@/lib/rigExport";
 import {
+  CANONICAL_RETARGET_BONE_OPTIONS,
+  createSampleBvhMotion,
+  DEFAULT_RETARGET_SETTINGS,
+  type ImportedMotionSession,
+  importMotionFromBvhText,
+  importMotionFromFile,
+  type MotionRetargetSettings,
+  rebuildImportedMotionSession,
+  type RetargetGroundOverride,
+} from "@/lib/rigRetarget";
+import {
   centerObjectXZ,
   cloneThreeObject,
   createDefaultDemoHumanoidGroup,
@@ -51,6 +62,7 @@ type ExportFormatChoice = "glb" | "obj";
 
 const CATEGORY_TABS: Array<{ id: "all" | AnimationCategory; label: string }> = [
   { id: "all", label: "All" },
+  { id: "imported", label: "Imported" },
   { id: "idle", label: "Idle" },
   { id: "locomotion", label: "Walk/Run" },
   { id: "combat", label: "Combat" },
@@ -119,11 +131,15 @@ export function RigWorkspace() {
   const [animSearch, setAnimSearch] = useState<string>("");
   const [charSearch, setCharSearch] = useState<string>("");
   const [animCategory, setAnimCategory] = useState<"all" | AnimationCategory>("all");
+  const [importedSessions, setImportedSessions] = useState<ImportedMotionSession[]>([]);
+  const [isMotionDragOver, setIsMotionDragOver] = useState<boolean>(false);
+  const [boneMapperOpen, setBoneMapperOpen] = useState<boolean>(false);
   const [activeClipId, setActiveClipId] = useState<string>("breathing_idle");
+  const motionInputRef = useRef<HTMLInputElement | null>(null);
   const [animationParams, setAnimationParams] = useState<AnimationPlaybackParams>(
     DEFAULT_ANIMATION_PARAMS,
   );
-  const [dqsBlend, setDqsBlend] = useState<number>(0);
+  const [dqsBlend, setDqsBlend] = useState<number>(0.5);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [manualPhase, setManualPhase] = useState<number>(0);
   const [displayPhase, setDisplayPhase] = useState<number>(0);
@@ -141,7 +157,7 @@ export function RigWorkspace() {
   // Download modal state
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
   const [exportFormat, setExportFormat] = useState<ExportFormatChoice>("glb");
-  const [glbIncludeAnim, setGlbIncludeAnim] = useState<boolean>(true);
+  const [glbExportMode, setGlbExportMode] = useState<"current" | "all" | "rest">("current");
   const [exportNaming, setExportNaming] = useState<TargetBoneNaming>("mixamo");
   const [exportFps, setExportFps] = useState<number>(30);
   const [objPoseMode, setObjPoseMode] = useState<"current" | "rest">("current");
@@ -149,14 +165,29 @@ export function RigWorkspace() {
 
   const [banner, setBanner] = useState<string | null>(null);
 
+  const importedClips = useMemo(
+    () => importedSessions.map((s) => s.clip),
+    [importedSessions],
+  );
+
+  const activeImportedSession = useMemo(
+    () => importedSessions.find((s) => s.id === activeClipId) ?? null,
+    [importedSessions, activeClipId],
+  );
+
+  const allClips = useMemo(
+    () => [...importedClips, ...RIG_ANIMATION_CLIPS],
+    [importedClips],
+  );
+
   const activeClip: RigAnimationClip | null = useMemo(
-    () => RIG_ANIMATION_CLIPS.find((c) => c.id === activeClipId) ?? RIG_ANIMATION_CLIPS[0] ?? null,
-    [activeClipId],
+    () => allClips.find((c) => c.id === activeClipId) ?? allClips[0] ?? null,
+    [allClips, activeClipId],
   );
 
   const filteredClips = useMemo(() => {
     const q = animSearch.trim().toLowerCase();
-    return RIG_ANIMATION_CLIPS.filter((clip) => {
+    return allClips.filter((clip) => {
       if (animCategory !== "all" && clip.category !== animCategory) return false;
       if (!q) return true;
       return (
@@ -165,7 +196,96 @@ export function RigWorkspace() {
         clip.badge.toLowerCase().includes(q)
       );
     });
-  }, [animSearch, animCategory]);
+  }, [allClips, animSearch, animCategory]);
+
+  const handleImportMotionFiles = useCallback(async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const added: ImportedMotionSession[] = [];
+    const notes: string[] = [];
+    const errors: string[] = [];
+    for (const file of Array.from(files)) {
+      try {
+        const res = await importMotionFromFile(file);
+        added.push(...res.sessions);
+        const first = res.sessions[0];
+        if (first) {
+          notes.push(
+            `Imported '${first.clip.name}' (${first.mappedBoneNames.length} mapped bones, ${first.clip.durationSec.toFixed(1)}s${res.sessions.length > 1 ? `, +${res.sessions.length - 1} more` : ""}).`,
+          );
+        }
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : `Failed to import '${file.name}'.`);
+      }
+    }
+    if (added.length > 0) {
+      setImportedSessions((prev) => [...added, ...prev]);
+      const firstAdded = added[0]!;
+      setActiveClipId(firstAdded.id);
+      setManualPhase(0);
+      setDisplayPhase(0);
+      setIsPlaying(true);
+      setTopTab("animations");
+    }
+    if (errors.length > 0 && notes.length > 0) {
+      setBanner(`${notes.join(" ")} | Error: ${errors.join(" ")}`);
+    } else if (errors.length > 0) {
+      setBanner(errors.join(" "));
+    } else if (notes.length > 0) {
+      setBanner(notes.join(" "));
+    }
+  }, []);
+
+  const handleLoadSampleBvh = useCallback(() => {
+    try {
+      const sample = createSampleBvhMotion();
+      const res = importMotionFromBvhText(sample.bvhText, sample.fileName);
+      const first = res.sessions[0];
+      if (!first) return;
+      setImportedSessions((prev) => [first, ...prev]);
+      setActiveClipId(first.id);
+      setManualPhase(0);
+      setDisplayPhase(0);
+      setIsPlaying(true);
+      setTopTab("animations");
+      setBanner(
+        `Loaded sample BVH '${first.clip.name}' (${first.mappedBoneNames.length} mapped bones, ${first.clip.durationSec.toFixed(1)}s).`,
+      );
+    } catch (err) {
+      setBanner(err instanceof Error ? err.message : "Failed to load sample BVH.");
+    }
+  }, []);
+
+  const handleUpdateRetargetSettings = useCallback(
+    (sessionId: string, patch: Partial<MotionRetargetSettings>) => {
+      setImportedSessions((prev) =>
+        prev.map((s) =>
+          s.id === sessionId ? rebuildImportedMotionSession(s, { settings: patch }) : s,
+        ),
+      );
+    },
+    [],
+  );
+
+  const handleUpdateBoneOverride = useCallback(
+    (sessionId: string, rawName: string, canonicalName: string) => {
+      setImportedSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== sessionId) return s;
+          const nextMap = { ...s.customBoneMap, [rawName]: canonicalName };
+          return rebuildImportedMotionSession(s, { customBoneMap: nextMap });
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleResetBoneOverrides = useCallback((sessionId: string) => {
+    setImportedSessions((prev) =>
+      prev.map((s) =>
+        s.id === sessionId ? rebuildImportedMotionSession(s, { customBoneMap: {} }) : s,
+      ),
+    );
+  }, []);
 
   const adoptCharacterIntoAutoRigger = useCallback(
     (obj: THREE.Object3D, title: string, opts?: { skipEmbedded?: boolean }) => {
@@ -397,8 +517,12 @@ export function RigWorkspace() {
           poseMode: objPoseMode,
           poseRotations: currentEval ? currentEval.rotations : {},
           rootOffset: scaledRootOffset,
-          lockGroundToRestMinY: activeClip?.id !== "jump_loop",
-          clampFloorToRestMinY: activeClip?.id === "jump_loop",
+          lockGroundToRestMinY: activeClip?.groundMode
+            ? activeClip.groundMode === "lock"
+            : activeClip?.id !== "jump_loop",
+          clampFloorToRestMinY: activeClip?.groundMode
+            ? activeClip.groundMode === "clamp"
+            : activeClip?.id === "jump_loop",
           dqsBlend,
         });
         const suffix =
@@ -409,20 +533,33 @@ export function RigWorkspace() {
         triggerDownloadBlob(new Blob([objText], { type: "text/plain;charset=utf-8" }), fname);
         setBanner(`Downloaded ${fname}`);
       } else {
-        const clipToBake = glbIncludeAnim ? activeClip : null;
-        const buf = await exportRiggedCharacterToGlb(sourceObject, cachedMesh, rig, weights, {
-          naming: exportNaming,
-          clip: clipToBake,
-          params: animationParams,
-          fps: exportFps,
-        });
-        const suffix =
-          clipToBake && clipToBake.id !== "t_pose"
-            ? `${exportNaming}_${clipToBake.id}`
-            : `${exportNaming}_rigged`;
-        const fname = buildRigExportFilename(modelTitle, "glb", suffix);
-        triggerDownloadBlob(new Blob([buf], { type: "model/gltf-binary" }), fname);
-        setBanner(`Downloaded ${fname}`);
+        if (glbExportMode === "all") {
+          const allExportClips = allClips.filter((c) => c.id !== "t_pose");
+          const buf = await exportRiggedCharacterToGlb(sourceObject, cachedMesh, rig, weights, {
+            naming: exportNaming,
+            clips: allExportClips,
+            params: animationParams,
+            fps: exportFps,
+          });
+          const fname = buildRigExportFilename(modelTitle, "glb", `${exportNaming}_all_animations`);
+          triggerDownloadBlob(new Blob([buf], { type: "model/gltf-binary" }), fname);
+          setBanner(`Downloaded ${fname} (${allExportClips.length} animations)`);
+        } else {
+          const clipToBake = glbExportMode === "current" ? activeClip : null;
+          const buf = await exportRiggedCharacterToGlb(sourceObject, cachedMesh, rig, weights, {
+            naming: exportNaming,
+            clip: clipToBake,
+            params: animationParams,
+            fps: exportFps,
+          });
+          const suffix =
+            clipToBake && clipToBake.id !== "t_pose"
+              ? `${exportNaming}_${clipToBake.id}`
+              : `${exportNaming}_rigged`;
+          const fname = buildRigExportFilename(modelTitle, "glb", suffix);
+          triggerDownloadBlob(new Blob([buf], { type: "model/gltf-binary" }), fname);
+          setBanner(`Downloaded ${fname}`);
+        }
       }
       setExportModalOpen(false);
     } catch (err) {
@@ -437,6 +574,79 @@ export function RigWorkspace() {
     : 30;
   const currentFrame = Math.min(totalFrames, Math.round(displayPhase * totalFrames));
   const cleanTitle = modelTitle.replace(/\.(glb|gltf|obj)\b/gi, "").toUpperCase();
+  const nonBindClipCount = useMemo(
+    () => allClips.filter((c) => c.id !== "t_pose").length,
+    [allClips],
+  );
+
+  // Studio keyboard shortcuts when viewing the rigged character stage
+  useEffect(() => {
+    if (!hasRiggedCharacter || autoRiggerOpen || exportModalOpen || boneMapperOpen) return;
+
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+      if (ev.code === "Space") {
+        ev.preventDefault();
+        if (!activeClip || activeClip.id === "t_pose") return;
+        if (isPlaying) {
+          setManualPhase(displayPhase);
+          setIsPlaying(false);
+        } else {
+          setIsPlaying(true);
+        }
+        return;
+      }
+
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+        ev.preventDefault();
+        const step = (ev.key === "ArrowRight" ? 1 : -1) / Math.max(1, totalFrames);
+        const base = isPlaying ? displayPhase : manualPhase;
+        const next = (((base + step) % 1) + 1) % 1;
+        setIsPlaying(false);
+        setManualPhase(next);
+        setDisplayPhase(next);
+        return;
+      }
+
+      if (ev.key === "1") {
+        setCameraPreset((p) => ({ view: "front", nonce: (p?.nonce ?? 0) + 1 }));
+      } else if (ev.key === "3") {
+        setCameraPreset((p) => ({ view: "side", nonce: (p?.nonce ?? 0) + 1 }));
+      } else if (ev.key === "0") {
+        setCameraPreset((p) => ({ view: "three_quarter", nonce: (p?.nonce ?? 0) + 1 }));
+      } else if (ev.key === "b" || ev.key === "B") {
+        setShowSkeleton((s) => !s);
+      } else if (ev.key === "w" || ev.key === "W") {
+        setWireframe((w) => !w);
+      } else if (ev.key === "h" || ev.key === "H") {
+        setShowHeatmap((h) => !h);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    hasRiggedCharacter,
+    autoRiggerOpen,
+    exportModalOpen,
+    boneMapperOpen,
+    activeClip,
+    isPlaying,
+    displayPhase,
+    manualPhase,
+    totalFrames,
+  ]);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#d4d5d9] text-xs text-[#2d2e33]">
@@ -535,8 +745,67 @@ export function RigWorkspace() {
           </div>
 
           {topTab === "animations" && (
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            <div
+              className={`relative min-h-0 flex-1 overflow-y-auto p-3 transition ${
+                isMotionDragOver ? "bg-[#fff4e8] ring-2 ring-inset ring-[#e6781e]" : ""
+              }`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!isMotionDragOver) setIsMotionDragOver(true);
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget === e.target) setIsMotionDragOver(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsMotionDragOver(false);
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                  void handleImportMotionFiles(e.dataTransfer.files);
+                }
+              }}
+            >
+              <input
+                ref={motionInputRef}
+                type="file"
+                accept=".bvh,.glb,.gltf"
+                multiple
+                className="hidden"
+                data-testid="import-motion-input"
+                onChange={(e) => {
+                  const files = e.target.files;
+                  void handleImportMotionFiles(files).finally(() => {
+                    e.target.value = "";
+                  });
+                }}
+              />
+              {isMotionDragOver && (
+                <div className="pointer-events-none sticky top-0 z-20 mb-2 rounded border border-[#e6781e] bg-[#fffaf5]/95 px-3 py-2 text-center text-[11px] font-bold text-[#c55e12] shadow-sm">
+                  Drop .BVH / .GLB / .GLTF motion file to retarget
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-2.5">
+                {(animCategory === "all" || animCategory === "imported") && (
+                  <div className="flex min-h-[126px] flex-col justify-between rounded-sm border-2 border-dashed border-[#bfc2cb] bg-[#f7f7f9] p-2 text-center transition hover:border-[#e6781e] hover:bg-[#fffaf5]">
+                    <button
+                      type="button"
+                      onClick={() => motionInputRef.current?.click()}
+                      title="Retarget custom .BVH mocap or rigged .GLB animation clips onto this character (or drag & drop)"
+                      className="flex flex-1 flex-col items-center justify-center"
+                    >
+                      <span className="text-lg font-bold leading-none text-[#e6781e]">+</span>
+                      <span className="mt-1 text-[11px] font-bold text-[#444]">Import Motion</span>
+                      <span className="text-[9px] text-[#7c808a]">Drop .BVH / .GLB</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="try-sample-bvh-btn"
+                      onClick={handleLoadSampleBvh}
+                      className="mt-1.5 rounded bg-[#e6781e]/12 px-2 py-1 text-[9px] font-bold uppercase tracking-wide text-[#c55e12] transition hover:bg-[#e6781e] hover:text-white"
+                    >
+                      Try Sample BVH
+                    </button>
+                  </div>
+                )}
                 {filteredClips.map((clip) => {
                   const selected = clip.id === activeClipId;
                   const pathD = POSE_PREVIEW_PATHS[clip.id] ?? POSE_PREVIEW_PATHS.breathing_idle;
@@ -555,15 +824,51 @@ export function RigWorkspace() {
                         setDisplayPhase(0);
                         setIsPlaying(clip.id !== "t_pose");
                       }}
-                      className={`group overflow-hidden rounded-sm border bg-white text-left shadow-sm transition ${
+                      className={`group relative overflow-hidden rounded-sm border bg-white text-left shadow-sm transition ${
                         selected
                           ? "border-[#e6781e] ring-2 ring-[#e6781e]/40"
                           : "border-[#d1d2d8] hover:border-[#9ea0a8]"
                       }`}
                     >
                       <div className="relative flex h-24 items-center justify-center bg-[#32343a]">
+                        {clip.isImported && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`Remove ${clip.name}`}
+                            title="Remove imported clip"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setImportedSessions((prev) => prev.filter((s) => s.id !== clip.id));
+                              if (activeClipId === clip.id) {
+                                setActiveClipId("breathing_idle");
+                                setBoneMapperOpen(false);
+                                setManualPhase(0);
+                                setDisplayPhase(0);
+                                setIsPlaying(true);
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setImportedSessions((prev) => prev.filter((s) => s.id !== clip.id));
+                                if (activeClipId === clip.id) {
+                                  setActiveClipId("breathing_idle");
+                                  setBoneMapperOpen(false);
+                                  setManualPhase(0);
+                                  setDisplayPhase(0);
+                                  setIsPlaying(true);
+                                }
+                              }
+                            }}
+                            className="absolute right-1 top-1 z-10 flex h-5 w-5 items-center justify-center rounded bg-black/60 text-xs font-bold text-[#e2e4ea] hover:bg-[#c53030] hover:text-white"
+                          >
+                            &times;
+                          </span>
+                        )}
                         <svg viewBox="0 0 100 100" className="h-20 w-20">
-                          <circle cx="50" cy="14" r="5" fill="#9ea3b0" />
+                          <circle cx="50" cy="14" r="5" fill={clip.isImported ? "#f39237" : "#9ea3b0"} />
                           <path
                             d={pathD}
                             fill="none"
@@ -573,7 +878,13 @@ export function RigWorkspace() {
                             strokeLinejoin="round"
                           />
                         </svg>
-                        <span className="absolute bottom-1.5 right-1.5 rounded bg-black/55 px-1.5 py-0.5 text-[9px] font-semibold text-[#e2e4ea]">
+                        <span
+                          className={`absolute bottom-1.5 right-1.5 rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+                            clip.isImported
+                              ? "bg-[#e6781e]/90 text-white"
+                              : "bg-black/55 text-[#e2e4ea]"
+                          }`}
+                        >
                           {clip.badge}
                         </span>
                       </div>
@@ -723,6 +1034,7 @@ export function RigWorkspace() {
                 <div className="absolute bottom-4 left-3 z-10 flex flex-col gap-1 rounded bg-white/85 p-1 text-[10px] font-semibold text-[#444] shadow backdrop-blur">
                   <button
                     type="button"
+                    title="Toggle Skeleton (B)"
                     onClick={() => setShowSkeleton((s) => !s)}
                     className={`rounded px-2 py-1 text-left ${
                       showSkeleton ? "bg-[#e6781e] text-white" : "hover:bg-black/5"
@@ -733,7 +1045,11 @@ export function RigWorkspace() {
                   <button
                     type="button"
                     onClick={() => setShowHeatmap((h) => !h)}
-                    title={showHeatmap ? `Showing weights for ${selectedBoneName}` : "Inspect bone weights"}
+                    title={
+                      showHeatmap
+                        ? `Showing weights for ${selectedBoneName} (H)`
+                        : "Inspect bone weights (H)"
+                    }
                     className={`rounded px-2 py-1 text-left ${
                       showHeatmap ? "bg-[#2563eb] text-white" : "hover:bg-black/5"
                     }`}
@@ -742,6 +1058,7 @@ export function RigWorkspace() {
                   </button>
                   <button
                     type="button"
+                    title="Toggle Wireframe (W)"
                     onClick={() => setWireframe((w) => !w)}
                     className={`rounded px-2 py-1 text-left ${
                       wireframe ? "bg-[#4a5568] text-white" : "hover:bg-black/5"
@@ -751,6 +1068,7 @@ export function RigWorkspace() {
                   </button>
                   <button
                     type="button"
+                    title="Front View (1)"
                     onClick={() =>
                       setCameraPreset((p) => ({ view: "front", nonce: (p?.nonce ?? 0) + 1 }))
                     }
@@ -760,6 +1078,7 @@ export function RigWorkspace() {
                   </button>
                   <button
                     type="button"
+                    title="Side View (3)"
                     onClick={() =>
                       setCameraPreset((p) => ({ view: "side", nonce: (p?.nonce ?? 0) + 1 }))
                     }
@@ -769,6 +1088,7 @@ export function RigWorkspace() {
                   </button>
                   <button
                     type="button"
+                    title="Reset Camera (0)"
                     onClick={() =>
                       setCameraPreset((p) => ({
                         view: "three_quarter",
@@ -786,6 +1106,7 @@ export function RigWorkspace() {
                   <div className="absolute bottom-4 left-1/2 z-10 flex w-[min(78%,460px)] -translate-x-1/2 items-center gap-2.5 rounded bg-[#2a2a2e]/90 px-3.5 py-2 text-[11px] text-white shadow-lg backdrop-blur">
                     <button
                       type="button"
+                      title="Play / Pause (Space) · Step Frame (← / →)"
                       disabled={activeClip.id === "t_pose"}
                       onClick={() => {
                         if (isPlaying) {
@@ -861,7 +1182,7 @@ export function RigWorkspace() {
         </main>
 
         {/* RIGHT MIXAMO ACTION & ANIMATION PARAMETERS PANEL */}
-        <aside className="flex w-64 shrink-0 flex-col border-l border-[#cbccd2] bg-[#f1f2f4] p-3">
+        <aside className="flex w-64 shrink-0 flex-col overflow-y-auto border-l border-[#cbccd2] bg-[#f1f2f4] p-3">
           <div className="space-y-2">
             <button
               type="button"
@@ -988,7 +1309,9 @@ export function RigWorkspace() {
                     />
                     Mirror
                   </label>
-                  {(activeClip.category === "locomotion" || activeClip.id === "jump_loop") && (
+                  {(activeClip.category === "locomotion" ||
+                    activeClip.id === "jump_loop" ||
+                    activeClip.hasNativeRootMotion) && (
                     <label className="flex cursor-pointer items-center gap-2">
                       <input
                         type="checkbox"
@@ -1001,11 +1324,11 @@ export function RigWorkspace() {
                       In Place
                     </label>
                   )}
-                  <label className="flex cursor-pointer items-center gap-2" title="Blend 30% Dual-Quaternion skinning for smoother twist/bent volume (defaults off for 1:1 .GLB LBS parity)">
+                  <label className="flex cursor-pointer items-center gap-2" title="Blend 50% Dual-Quaternion skinning for natural soft-tissue volume preservation (uncheck for 1:1 LBS .GLB parity)">
                     <input
                       type="checkbox"
                       checked={dqsBlend > 0}
-                      onChange={(e) => setDqsBlend(e.target.checked ? 0.3 : 0)}
+                      onChange={(e) => setDqsBlend(e.target.checked ? 0.5 : 0)}
                       className="accent-[#e6781e]"
                     />
                     Preserve Volume (DQS)
@@ -1018,6 +1341,225 @@ export function RigWorkspace() {
                   className="w-full rounded bg-[#f1f2f4] py-1 text-[10px] font-semibold text-[#555] hover:bg-[#e5e6ea]"
                 >
                   Reset Sliders
+                </button>
+              </div>
+            </div>
+          )}
+
+          {hasRiggedCharacter && activeImportedSession && (
+            <div
+              data-testid="retarget-studio-panel"
+              className="mt-3 rounded-sm border border-[#e6b88a] bg-white p-3 shadow-sm"
+            >
+              <div className="flex items-center justify-between border-b border-[#ececef] pb-2">
+                <div>
+                  <div className="text-[11px] font-bold text-[#c55e12]">Motion Retarget Studio</div>
+                  <div className="text-[9px] text-[#6e727c]">
+                    {activeImportedSession.mappedBoneNames.length} mapped &middot;{" "}
+                    {activeImportedSession.unmappedSourceNames.length} unmapped
+                    {activeImportedSession.autoFacingYawDeg !== 0
+                      ? ` · ${activeImportedSession.autoFacingYawDeg}° auto`
+                      : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="open-bone-mapper-btn"
+                  onClick={() => setBoneMapperOpen(true)}
+                  className="rounded border border-[#e6781e]/40 bg-[#fff5eb] px-2 py-1 text-[9px] font-bold uppercase text-[#c55e12] hover:bg-[#e6781e] hover:text-white"
+                >
+                  Bone Map
+                </button>
+              </div>
+
+              <div className="mt-2.5 space-y-2.5">
+                <div>
+                  <div className="flex justify-between text-[10px] text-[#555760]">
+                    <span>Trim Window</span>
+                    <span className="font-mono font-semibold">
+                      {(
+                        activeImportedSession.settings.trimStart01 *
+                        activeImportedSession.rawDurationSec
+                      ).toFixed(1)}
+                      s&ndash;
+                      {(
+                        activeImportedSession.settings.trimEnd01 *
+                        activeImportedSession.rawDurationSec
+                      ).toFixed(1)}
+                      s
+                    </span>
+                  </div>
+                  <div className="mt-1 grid grid-cols-2 gap-1.5">
+                    <input
+                      type="range"
+                      aria-label="Trim Start"
+                      min={0}
+                      max={0.9}
+                      step={0.02}
+                      value={activeImportedSession.settings.trimStart01}
+                      onChange={(e) => {
+                        const start = Number(e.target.value);
+                        handleUpdateRetargetSettings(activeImportedSession.id, {
+                          trimStart01: start,
+                          trimEnd01: Math.max(activeImportedSession.settings.trimEnd01, start + 0.08),
+                        });
+                      }}
+                      className="w-full accent-[#e6781e]"
+                    />
+                    <input
+                      type="range"
+                      aria-label="Trim End"
+                      min={0.1}
+                      max={1}
+                      step={0.02}
+                      value={activeImportedSession.settings.trimEnd01}
+                      onChange={(e) => {
+                        const end = Number(e.target.value);
+                        handleUpdateRetargetSettings(activeImportedSession.id, {
+                          trimEnd01: end,
+                          trimStart01: Math.min(activeImportedSession.settings.trimStart01, end - 0.08),
+                        });
+                      }}
+                      className="w-full accent-[#e6781e]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] text-[#555760]">
+                    <span>Seamless Loop Blend</span>
+                    <span className="font-mono font-semibold">
+                      {activeImportedSession.settings.loopBlendSec.toFixed(2)}s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Seamless Loop Blend"
+                    min={0}
+                    max={0.5}
+                    step={0.02}
+                    value={activeImportedSession.settings.loopBlendSec}
+                    onChange={(e) =>
+                      handleUpdateRetargetSettings(activeImportedSession.id, {
+                        loopBlendSec: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 w-full accent-[#e6781e]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] text-[#555760]">
+                    <span>Denoise Smooth</span>
+                    <span className="font-mono font-semibold">
+                      {Math.round(activeImportedSession.settings.smoothStrength * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Denoise Smooth"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={activeImportedSession.settings.smoothStrength}
+                    onChange={(e) =>
+                      handleUpdateRetargetSettings(activeImportedSession.id, {
+                        smoothStrength: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 w-full accent-[#e6781e]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] text-[#555760]">
+                    <span>Hip Height Offset</span>
+                    <span className="font-mono font-semibold">
+                      {Math.round(activeImportedSession.settings.hipHeightOffsetM * 100)}cm
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Hip Height Offset"
+                    min={-0.25}
+                    max={0.25}
+                    step={0.01}
+                    value={activeImportedSession.settings.hipHeightOffsetM}
+                    onChange={(e) =>
+                      handleUpdateRetargetSettings(activeImportedSession.id, {
+                        hipHeightOffsetM: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 w-full accent-[#e6781e]"
+                  />
+                </div>
+
+                <div>
+                  <div className="text-[10px] text-[#555760]">Facing Yaw Offset</div>
+                  <div className="mt-1 grid grid-cols-4 gap-1">
+                    {([0, 90, 180, 270] as const).map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        onClick={() =>
+                          handleUpdateRetargetSettings(activeImportedSession.id, {
+                            yawOffsetDeg: deg,
+                          })
+                        }
+                        className={`rounded py-1 text-[10px] font-semibold ${
+                          activeImportedSession.settings.yawOffsetDeg === deg
+                            ? "bg-[#e6781e] text-white"
+                            : "bg-[#f1f2f4] text-[#555] hover:bg-[#e2e4e9]"
+                        }`}
+                      >
+                        {deg}&deg;
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="block text-[10px] text-[#555760]">
+                  Floor Contact
+                  <select
+                    value={activeImportedSession.settings.groundMode}
+                    onChange={(e) =>
+                      handleUpdateRetargetSettings(activeImportedSession.id, {
+                        groundMode: e.target.value as RetargetGroundOverride,
+                      })
+                    }
+                    className="mt-1 w-full rounded border border-[#cfd2da] bg-white px-2 py-1 text-[10px] font-medium text-[#222]"
+                  >
+                    <option value="auto">Auto ({activeImportedSession.clip.groundMode})</option>
+                    <option value="lock">Lock Floor (No Float)</option>
+                    <option value="clamp">Allow Jump (Clamp &ge; 0)</option>
+                    <option value="free">Free (Raw Root Y)</option>
+                  </select>
+                </label>
+
+                <label className="flex cursor-pointer items-center gap-2 text-[10px] text-[#45474f]">
+                  <input
+                    type="checkbox"
+                    checked={activeImportedSession.settings.clavicleAssist}
+                    onChange={(e) =>
+                      handleUpdateRetargetSettings(activeImportedSession.id, {
+                        clavicleAssist: e.target.checked,
+                      })
+                    }
+                    className="accent-[#e6781e]"
+                  />
+                  Auto Clavicle Assist
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdateRetargetSettings(activeImportedSession.id, {
+                      ...DEFAULT_RETARGET_SETTINGS,
+                    })
+                  }
+                  className="w-full rounded bg-[#f1f2f4] py-1 text-[10px] font-semibold text-[#555] hover:bg-[#e5e6ea]"
+                >
+                  Reset Retarget
                 </button>
               </div>
             </div>
@@ -1102,12 +1644,12 @@ export function RigWorkspace() {
 
             {exportFormat === "glb" && (
               <div className="mt-4 space-y-3 rounded border border-[#e3e4e8] bg-[#f8f9fa] p-3">
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={() => setGlbIncludeAnim(true)}
+                    onClick={() => setGlbExportMode("current")}
                     className={`rounded border p-2 text-left text-[11px] ${
-                      glbIncludeAnim
+                      glbExportMode === "current"
                         ? "border-[#e6781e] bg-white font-semibold"
                         : "border-[#dcdee4] bg-transparent text-[#666]"
                     }`}
@@ -1119,9 +1661,23 @@ export function RigWorkspace() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setGlbIncludeAnim(false)}
+                    onClick={() => setGlbExportMode("all")}
                     className={`rounded border p-2 text-left text-[11px] ${
-                      !glbIncludeAnim
+                      glbExportMode === "all"
+                        ? "border-[#e6781e] bg-white font-semibold"
+                        : "border-[#dcdee4] bg-transparent text-[#666]"
+                    }`}
+                  >
+                    All Clips Pack
+                    <div className="text-[9px] font-normal text-[#888]">
+                      {nonBindClipCount} animations
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGlbExportMode("rest")}
+                    className={`rounded border p-2 text-left text-[11px] ${
+                      glbExportMode === "rest"
                         ? "border-[#e6781e] bg-white font-semibold"
                         : "border-[#dcdee4] bg-transparent text-[#666]"
                     }`}
@@ -1150,7 +1706,7 @@ export function RigWorkspace() {
                     Frames Per Second
                     <select
                       value={exportFps}
-                      disabled={!glbIncludeAnim}
+                      disabled={glbExportMode === "rest"}
                       onChange={(e) => setExportFps(Number(e.target.value))}
                       className="mt-1 w-full rounded border border-[#cfd2da] bg-white px-2 py-1.5 text-[11px] font-medium text-[#222] disabled:opacity-45"
                     >
@@ -1209,6 +1765,103 @@ export function RigWorkspace() {
                 className="rounded bg-[#e6781e] px-5 py-2 text-[11px] font-bold uppercase text-white shadow-sm hover:bg-[#d26a16] disabled:opacity-50"
               >
                 {isExporting ? "Exporting..." : `Download .${exportFormat.toUpperCase()}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* INTERACTIVE BONE REMAPPER MODAL */}
+      {boneMapperOpen && activeImportedSession && (
+        <div
+          data-testid="bone-mapper-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+        >
+          <div className="flex max-h-[82vh] w-full max-w-xl flex-col rounded-sm bg-white p-5 text-[#2e2f33] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#e5e6ea] pb-3">
+              <div>
+                <h2 className="text-[13px] font-bold tracking-[0.06em] text-[#45474d]">
+                  BONE REMAPPER &mdash; {activeImportedSession.clip.name.toUpperCase()}
+                </h2>
+                <p className="mt-0.5 text-[10px] text-[#6e727c]">
+                  {activeImportedSession.mappedBoneNames.length} mapped &middot;{" "}
+                  {activeImportedSession.unmappedSourceNames.length} unmapped
+                  {activeImportedSession.isZUp ? " · Z-Up converted" : ""}
+                  {activeImportedSession.autoFacingYawDeg !== 0
+                    ? ` · Auto-yaw ${activeImportedSession.autoFacingYawDeg}°`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBoneMapperOpen(false)}
+                className="text-lg leading-none text-[#787b84] hover:text-[#222]"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="mt-3 min-h-0 flex-1 overflow-y-auto rounded border border-[#e5e6ea]">
+              <table className="w-full border-collapse text-left text-[11px]">
+                <thead className="sticky top-0 bg-[#f4f5f7] text-[10px] font-bold uppercase text-[#666]">
+                  <tr>
+                    <th className="px-3 py-2">Source Bone</th>
+                    <th className="px-3 py-2">Canonical Target</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeImportedSession.sourceBones.map((sb) => {
+                    const currentVal = sb.activeCanonical ?? "";
+                    return (
+                      <tr key={sb.rawName} className="border-t border-[#ececef]">
+                        <td className="px-3 py-1.5 font-mono text-[10px] text-[#333]">
+                          {sb.rawName}
+                        </td>
+                        <td className="px-3 py-1.5">
+                          <select
+                            value={currentVal}
+                            onChange={(e) =>
+                              handleUpdateBoneOverride(
+                                activeImportedSession.id,
+                                sb.rawName,
+                                e.target.value,
+                              )
+                            }
+                            className={`w-full rounded border px-2 py-1 text-[10px] ${
+                              currentVal
+                                ? "border-[#d8dade] bg-white text-[#222]"
+                                : "border-[#f0c29c] bg-[#fffaf5] text-[#9b5012]"
+                            }`}
+                          >
+                            <option value="">-- Unmapped --</option>
+                            {CANONICAL_RETARGET_BONE_OPTIONS.map((opt) => (
+                              <option key={opt.name} value={opt.name}>
+                                {opt.label} ({opt.name})
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mt-4 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => handleResetBoneOverrides(activeImportedSession.id)}
+                className="rounded border border-[#d1d4db] bg-white px-3 py-1.5 text-[10px] font-bold uppercase text-[#555] hover:bg-[#f4f5f7]"
+              >
+                Reset Map
+              </button>
+              <button
+                type="button"
+                onClick={() => setBoneMapperOpen(false)}
+                className="rounded bg-[#e6781e] px-5 py-1.5 text-[11px] font-bold uppercase text-white shadow-sm hover:bg-[#d26a16]"
+              >
+                Done
               </button>
             </div>
           </div>

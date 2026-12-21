@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
+  blendEvaluatedPoses,
   computeRigRestProfile,
   DEFAULT_ANIMATION_PARAMS,
   DEFAULT_T_POSE_REST_PROFILE,
@@ -470,5 +471,128 @@ describe("rigAnimations Mixamo procedural library", () => {
     expect(totalMag(boxJab.rotations.left_hand_middle_2)).toBeGreaterThan(
       totalMag(boxGuard.rotations.left_hand_middle_2) + 5,
     );
+  });
+
+  it("crossfades evaluated poses smoothly along shortest quaternion arc and boosts A-pose clavicle lift", () => {
+    const idleClip = RIG_ANIMATION_CLIPS.find((c) => c.id === "breathing_idle")!;
+    const cheerClip = RIG_ANIMATION_CLIPS.find((c) => c.id === "victory_cheer")!;
+    const fromPose = evaluateRigAnimationPose(idleClip, 0.25, DEFAULT_ANIMATION_PARAMS, DEFAULT_T_POSE_REST_PROFILE);
+    const toPose = evaluateRigAnimationPose(cheerClip, 0.25, DEFAULT_ANIMATION_PARAMS, DEFAULT_T_POSE_REST_PROFILE);
+
+    // 1. Endpoints match exactly
+    const atStart = blendEvaluatedPoses(fromPose, toPose, 0);
+    const atEnd = blendEvaluatedPoses(fromPose, toPose, 1);
+    expect(atStart.rootOffset[1]).toBeCloseTo(fromPose.rootOffset[1], 5);
+    expect(atEnd.rootOffset[1]).toBeCloseTo(toPose.rootOffset[1], 5);
+    expect(atStart.rotations.chest?.[0]).toBeCloseTo(fromPose.rotations.chest?.[0] ?? 0, 4);
+    expect(atEnd.rotations.chest?.[0]).toBeCloseTo(toPose.rotations.chest?.[0] ?? 0, 4);
+
+    // 2. Midpoint interpolates root offset and shortest-arc bone rotation between from and to
+    const atMid = blendEvaluatedPoses(fromPose, toPose, 0.5);
+    const expectedMidY = 0.5 * (fromPose.rootOffset[1] + toPose.rootOffset[1]);
+    expect(atMid.rootOffset[1]).toBeCloseTo(expectedMidY, 4);
+
+    const qFrom = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        THREE.MathUtils.degToRad(fromPose.rotations.upper_arm_L?.[0] ?? 0),
+        THREE.MathUtils.degToRad(fromPose.rotations.upper_arm_L?.[1] ?? 0),
+        THREE.MathUtils.degToRad(fromPose.rotations.upper_arm_L?.[2] ?? 0),
+        "XYZ",
+      ),
+    );
+    const qTo = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        THREE.MathUtils.degToRad(toPose.rotations.upper_arm_L?.[0] ?? 0),
+        THREE.MathUtils.degToRad(toPose.rotations.upper_arm_L?.[1] ?? 0),
+        THREE.MathUtils.degToRad(toPose.rotations.upper_arm_L?.[2] ?? 0),
+        "XYZ",
+      ),
+    );
+    const qMid = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        THREE.MathUtils.degToRad(atMid.rotations.upper_arm_L?.[0] ?? 0),
+        THREE.MathUtils.degToRad(atMid.rotations.upper_arm_L?.[1] ?? 0),
+        THREE.MathUtils.degToRad(atMid.rotations.upper_arm_L?.[2] ?? 0),
+        "XYZ",
+      ),
+    );
+    const fullAngle = 2 * Math.acos(Math.min(1, Math.abs(qFrom.dot(qTo))));
+    const halfFrom = 2 * Math.acos(Math.min(1, Math.abs(qFrom.dot(qMid))));
+    const halfTo = 2 * Math.acos(Math.min(1, Math.abs(qMid.dot(qTo))));
+    expect(halfFrom).toBeCloseTo(fullAngle * 0.5, 3);
+    expect(halfTo).toBeCloseTo(fullAngle * 0.5, 3);
+
+    // 3. Adaptive scapulo-humeral rhythm boosts clavicle lift more on A-pose (-47 deg) than T-pose (-4.7 deg)
+    const aPoseRest = {
+      ...DEFAULT_T_POSE_REST_PROFILE,
+      restArmElevL: -47,
+      restArmElevR: -47,
+    };
+    const tPoseRest = {
+      ...DEFAULT_T_POSE_REST_PROFILE,
+      restArmElevL: -4.7,
+      restArmElevR: -4.7,
+    };
+    const cheerAPose = evaluateRigAnimationPose(cheerClip, 0.25, DEFAULT_ANIMATION_PARAMS, aPoseRest);
+    const cheerTPose = evaluateRigAnimationPose(cheerClip, 0.25, DEFAULT_ANIMATION_PARAMS, tPoseRest);
+    expect(cheerAPose.rotations.shoulder_L?.[2] ?? 0).toBeGreaterThan(
+      (cheerTPose.rotations.shoulder_L?.[2] ?? 0) + 5,
+    );
+    expect(cheerAPose.rotations.shoulder_R?.[2] ?? 0).toBeLessThan(
+      (cheerTPose.rotations.shoulder_R?.[2] ?? 0) - 5,
+    );
+  });
+
+  it("compensates pre-bent rest elbows and adds wrist follow-through lag on wave", () => {
+    const straightObj = createDefaultDemoHumanoidGroup();
+    const straightRig = fitMixamoRigFromMarkers(estimateInitialRigMarkers(straightObj), straightObj, {
+      skeletonLod: "standard_65",
+    });
+    const straightRest = computeRigRestProfile(straightRig);
+    expect(straightRest.restElbowFlexL).toBe(0);
+    expect(straightRest.restElbowFlexR).toBe(0);
+
+    // Build a pre-bent ~40 deg forward elbow rest profile
+    const bentAngleRad = THREE.MathUtils.degToRad(40);
+    const preBentRig = {
+      ...straightRig,
+      bones: straightRig.bones.map((b) => {
+        if (b.name === "upper_arm_L") {
+          return { ...b, tail: [b.head[0] + 0.28, b.head[1], b.head[2]] as [number, number, number] };
+        }
+        if (b.name === "lower_arm_L") {
+          return {
+            ...b,
+            tail: [
+              b.head[0] + Math.cos(bentAngleRad) * 0.26,
+              b.head[1],
+              b.head[2] + Math.sin(bentAngleRad) * 0.26,
+            ] as [number, number, number],
+          };
+        }
+        return b;
+      }),
+    };
+    const bentRest = computeRigRestProfile(preBentRig);
+    expect(bentRest.restElbowFlexL).toBeGreaterThan(35);
+
+    const boxClip = RIG_ANIMATION_CLIPS.find((c) => c.id === "boxing_combo")!;
+    const guardStraight = evaluateRigAnimationPose(boxClip, 0.0, DEFAULT_ANIMATION_PARAMS, straightRest);
+    const guardBent = evaluateRigAnimationPose(boxClip, 0.0, DEFAULT_ANIMATION_PARAMS, bentRest);
+    const mag = (v: readonly [number, number, number] | undefined) =>
+      v ? Math.hypot(v[0], v[1], v[2]) : 0;
+    // Pre-bent arm needs far LESS delta flexion to reach the same 84 deg guard
+    expect(mag(guardBent.rotations.lower_arm_L)).toBeLessThan(
+      mag(guardStraight.rotations.lower_arm_L) - 20,
+    );
+
+    // On jab extension (target ~18 deg < 40 deg rest), forearm swings BACK toward straight (+Y = moves +Z toward +X)
+    const jabBent = evaluateRigAnimationPose(boxClip, 0.25, DEFAULT_ANIMATION_PARAMS, bentRest);
+    expect(jabBent.rotations.lower_arm_L?.[1] ?? 0).toBeGreaterThan(10);
+
+    // Friendly wave drives lagged wrist follow-through (hand_L non-zero when elbow wave crosses peak)
+    const waveClip = RIG_ANIMATION_CLIPS.find((c) => c.id === "friendly_wave")!;
+    const wavePeak = evaluateRigAnimationPose(waveClip, 0.125, DEFAULT_ANIMATION_PARAMS, straightRest);
+    expect(mag(wavePeak.rotations.hand_L)).toBeGreaterThan(5);
   });
 });

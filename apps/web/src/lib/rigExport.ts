@@ -523,8 +523,12 @@ export function buildThreeAnimationClip(
         sample.rotations,
         scaledOffset,
         {
-          lockGroundToRestMinY: clip.id !== "t_pose" && clip.id !== "jump_loop",
-          clampFloorToRestMinY: clip.id === "jump_loop",
+          lockGroundToRestMinY: clip.groundMode
+            ? clip.groundMode === "lock"
+            : clip.id !== "t_pose" && clip.id !== "jump_loop",
+          clampFloorToRestMinY: clip.groundMode
+            ? clip.groundMode === "clamp"
+            : clip.id === "jump_loop",
         },
       );
       const hp = fk.posedHeads[hipsIdx] ?? hipsBone.head;
@@ -615,6 +619,7 @@ export async function exportRiggedCharacterToGlb(
   options?: {
     naming?: TargetBoneNaming;
     clip?: RigAnimationClip | null;
+    clips?: RigAnimationClip[];
     params?: AnimationPlaybackParams;
     fps?: number;
   },
@@ -623,12 +628,26 @@ export async function exportRiggedCharacterToGlb(
   const built = buildSkinnedExportGroup(sourceObject, cachedMesh, rig, weights, { naming });
   const exporter = new GLTFExporter();
   const animations: THREE.AnimationClip[] = [];
+  const params = options?.params ?? DEFAULT_ANIMATION_PARAMS;
+  const fps = options?.fps ?? 30;
 
-  if (options?.clip && options.clip.id !== "t_pose") {
+  if (options?.clips && options.clips.length > 0) {
+    for (const c of options.clips) {
+      if (c.id === "t_pose") continue;
+      animations.push(
+        buildThreeAnimationClip(rig, c, params, {
+          naming,
+          fps,
+          cachedMesh,
+          weights,
+        }),
+      );
+    }
+  } else if (options?.clip && options.clip.id !== "t_pose") {
     animations.push(
-      buildThreeAnimationClip(rig, options.clip, options.params ?? DEFAULT_ANIMATION_PARAMS, {
+      buildThreeAnimationClip(rig, options.clip, params, {
         naming,
-        fps: options.fps ?? 30,
+        fps,
         cachedMesh,
         weights,
       }),

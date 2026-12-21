@@ -6,7 +6,7 @@ import {
   type Vec3,
 } from "./rigEditor";
 
-export type AnimationCategory = "idle" | "locomotion" | "combat" | "action" | "pose";
+export type AnimationCategory = "idle" | "locomotion" | "combat" | "action" | "pose" | "imported";
 
 export interface AnimationPlaybackParams {
   overdrive: number; // speed multiplier [0.25 .. 2.0]
@@ -31,6 +31,8 @@ export interface RigRestProfile {
   restArmDirR: Vec3;
   forearmDirL: Vec3;
   forearmDirR: Vec3;
+  restElbowFlexL: number; // degrees pre-bent forward in rest pose (0 = straight arm)
+  restElbowFlexR: number;
   fingerCurlAxisL: Vec3;
   fingerCurlAxisR: Vec3;
   thumbCurlAxisL: Vec3;
@@ -52,6 +54,8 @@ export const DEFAULT_T_POSE_REST_PROFILE: RigRestProfile = {
   restArmDirR: [-1, 0, 0],
   forearmDirL: [1, 0, 0],
   forearmDirR: [-1, 0, 0],
+  restElbowFlexL: 0,
+  restElbowFlexR: 0,
   fingerCurlAxisL: [0, 0, -1],
   fingerCurlAxisR: [0, 0, 1],
   thumbCurlAxisL: [0.55, 0.45, -0.65],
@@ -84,6 +88,11 @@ export interface RigAnimationClip {
   loop: boolean;
   description: string;
   badge: string;
+  hasNativeRootMotion?: boolean;
+  groundMode?: "lock" | "clamp" | "free";
+  isImported?: boolean;
+  sourceFormat?: "bvh" | "glb";
+  mappedBoneCount?: number;
   evaluate: (phase01: number, rest: RigRestProfile) => RawAnimationSample;
 }
 
@@ -212,6 +221,14 @@ export function computeRigRestProfile(rig: EditorRig): RigRestProfile {
     return 0;
   };
 
+  const computeRestElbowFlex = (ua: Vec3, la: Vec3): number => {
+    const dot = Math.max(-1, Math.min(1, ua[0] * la[0] + ua[1] * la[1] + ua[2] * la[2]));
+    const angDeg = THREE.MathUtils.radToDeg(Math.acos(dot));
+    return la[2] > ua[2] + 0.04 ? Math.min(60, angDeg) : 0;
+  };
+  const restElbowFlexL = computeRestElbowFlex(uaL, laL);
+  const restElbowFlexR = computeRestElbowFlex(uaR, laR);
+
   return {
     restArmElevL,
     restArmElevR,
@@ -219,6 +236,8 @@ export function computeRigRestProfile(rig: EditorRig): RigRestProfile {
     restArmDirR: uaR,
     forearmDirL: laL,
     forearmDirR: laR,
+    restElbowFlexL,
+    restElbowFlexR,
     fingerCurlAxisL: fAxesL.curl,
     fingerCurlAxisR: fAxesR.curl,
     thumbCurlAxisL: fAxesL.thumb,
@@ -287,6 +306,22 @@ function shoulderPose(
 ): Vec3 {
   const s = side === "L" ? 1 : -1;
   return [axialRollDeg, -s * yawFwdDeg, s * liftDeg];
+}
+
+/**
+ * C1-smooth biomechanical scapulo-humeral rhythm: lifts the clavicle slightly further
+ * when an A-pose character raises an arm high overhead so the deltoid/axilla stays open.
+ */
+function adaptiveClavicleLift(
+  restElevDeg: number,
+  baseLiftDeg: number,
+  targetElevDeg: number,
+): number {
+  const aPoseFactor = smooth01((-18 - restElevDeg) / 22);
+  const raiseFactor = smooth01((targetElevDeg + 20) / 35);
+  const delta = Math.max(0, targetElevDeg - restElevDeg);
+  const boost = aPoseFactor * raiseFactor * Math.min(7, Math.max(0, (delta - 40) * 0.18));
+  return Math.min(24, baseLiftDeg + boost);
 }
 
 interface FingerArticulationOptions {
@@ -369,10 +404,10 @@ function addFingerCurl(
               ? 0.55
               : 0.45
           : ph === 1
-            ? 0.72
+            ? 0.60
             : ph === 2
-              ? 0.90
-              : 0.58;
+              ? 0.98
+              : 0.62;
       _tmpQ1.setFromAxisAngle(_tmpV1, THREE.MathUtils.degToRad(effectiveCurl * scale));
       if (ph === 1 && Math.abs(splayDeg) > 1e-4) {
         // dorsalV x fwdV points pinky-ward on L and thumb-ward on R, so -s fans both hands symmetrically outward
@@ -393,8 +428,8 @@ function addFingerCurl(
 }
 
 /**
- * Flex the elbow forward toward +Z and optionally share forearm supination/pronation twist
- * along the forearm bone axis so large overhead lifts don't pinch the bicep under LBS.
+ * Target anatomical total elbow flexion (compensating for pre-bent rest arms so
+ * sculpted A-pose/T-pose elbows don't stack past 110+ deg) and optional forearm twist.
  */
 function forearmPose(
   rest: RigRestProfile,
@@ -402,10 +437,11 @@ function forearmPose(
   flexDeg: number,
   twistDeg = 0,
 ): Vec3 {
-  const safeFlex = Math.max(0, flexDeg);
+  const restFlex = side === "L" ? rest.restElbowFlexL : rest.restElbowFlexR;
+  const deltaFlex = Math.max(-restFlex * 0.65, flexDeg - restFlex);
   const f = side === "L" ? rest.forearmDirL : rest.forearmDirR;
   _tmpV1.set(f[0], f[1], f[2]).normalize();
-  if (safeFlex <= 1e-4 && Math.abs(twistDeg) <= 1e-4) return [0, 0, 0];
+  if (Math.abs(deltaFlex) <= 1e-4 && Math.abs(twistDeg) <= 1e-4) return [0, 0, 0];
 
   _tmpQ2.identity();
   if (Math.abs(twistDeg) > 1e-4) {
@@ -413,18 +449,29 @@ function forearmPose(
     _tmpQ2.setFromAxisAngle(_tmpV1, THREE.MathUtils.degToRad(s * twistDeg));
   }
 
-  if (safeFlex > 1e-4) {
-    _tmpV2.crossVectors(_tmpV1, _fwdZ);
-    if (_tmpV2.lengthSq() < 1e-5) {
-      _tmpV2.set(0, side === "L" ? -1 : 1, 0);
-    } else {
-      _tmpV2.normalize();
+  if (Math.abs(deltaFlex) > 1e-4) {
+    let useUaPlane = false;
+    if (restFlex > 5) {
+      const u = side === "L" ? rest.restArmDirL : rest.restArmDirR;
+      _tmpV2.set(u[0], u[1], u[2]).normalize().cross(_tmpV1);
+      if (_tmpV2.lengthSq() > 1e-5) {
+        _tmpV2.normalize();
+        useUaPlane = true;
+      }
     }
-    const probe = _tmpV1.clone().applyAxisAngle(_tmpV2, 0.15);
-    if (probe.z < _tmpV1.z) {
-      _tmpV2.negate();
+    if (!useUaPlane) {
+      _tmpV2.crossVectors(_tmpV1, _fwdZ);
+      if (_tmpV2.lengthSq() < 1e-5) {
+        _tmpV2.set(0, side === "L" ? -1 : 1, 0);
+      } else {
+        _tmpV2.normalize();
+      }
+      const probe = _tmpV1.clone().applyAxisAngle(_tmpV2, 0.15);
+      if (probe.z < _tmpV1.z) {
+        _tmpV2.negate();
+      }
     }
-    _tmpQ1.setFromAxisAngle(_tmpV2, THREE.MathUtils.degToRad(safeFlex));
+    _tmpQ1.setFromAxisAngle(_tmpV2, THREE.MathUtils.degToRad(deltaFlex));
     _tmpQ2.premultiply(_tmpQ1);
   }
 
@@ -613,12 +660,14 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         upper_arm_R: armRot("R", rest, -72 + bMid * 1.4, 4 - sway * 1.5, 4, 0, -4 + bMid * 1.8),
         lower_arm_L: elbowFlex(rest, "L", 16 + bMid * 2.5),
         lower_arm_R: elbowFlex(rest, "R", 16 + bMid * 2.5),
+        hand_L: [0, 0, -4],
+        hand_R: [0, 0, 4],
         upper_leg_L: upperLegL,
         upper_leg_R: upperLegR,
-        lower_leg_L: [4, 0, 0],
-        lower_leg_R: [4, 0, 0],
-        foot_L: footPitchForWorld(0, 0, upperLegL[0], 4, rest.restFootPitchL),
-        foot_R: footPitchForWorld(0, 0, upperLegR[0], 4, rest.restFootPitchR),
+        lower_leg_L: [4 + sway * 1.8, 0, 0],
+        lower_leg_R: [4 - sway * 1.8, 0, 0],
+        foot_L: footPitchForWorld(0, 0, upperLegL[0], 4 + sway * 1.8, rest.restFootPitchL),
+        foot_R: footPitchForWorld(0, 0, upperLegR[0], 4 - sway * 1.8, rest.restFootPitchR),
         toe_L: toeCounterBend(0, rest.restToeCounterL),
         toe_R: toeCounterBend(0, rest.restToeCounterR),
       };
@@ -631,7 +680,7 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         cascade: 1.0,
       });
       return {
-        rootOffset: [0, bLow * 0.006, 0],
+        rootOffset: [sway * 0.010, bLow * 0.006, 0],
         rotations,
       };
     },
@@ -705,6 +754,7 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
     evaluate: (p, rest) => {
       const s = sinp(p);
       const c = cosp(p);
+      const cLag = cosp(p, 1, -0.55);
       const bounce = 0.5 * (1 - cosp(p, 2));
       const legL = evalWalkLeg(p, rest, "L", 2, 22, 56, 26);
       const legR = evalWalkLeg(p + 0.5, rest, "R", 2, 22, 56, 26);
@@ -714,14 +764,16 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         chest: [1.2 - bounce * 1.4, c * 4.5, c * 1.2],
         upper_chest: [0.5 - bounce * 1.6, c * 3.0, -c * 0.8],
         neck: [-1.5, -c * 1.5, 0],
-        head: [-2, -c * 2, 0],
+        head: [-2, -c * 2, c * 1.2],
         shoulder_L: shoulderPose("L", -3, c * 4),
         shoulder_R: shoulderPose("R", -3, -c * 4),
         // Arms swing in strict opposite phase to legs in sagittal plane (+Z / -Z)
         upper_arm_L: armRot("L", rest, -74, -c * 16, 4, 0, -3),
         upper_arm_R: armRot("R", rest, -74, c * 16, 4, 0, -3),
-        lower_arm_L: elbowFlex(rest, "L", 6 + 10 * 0.5 * (1 - c)),
-        lower_arm_R: elbowFlex(rest, "R", 6 + 10 * 0.5 * (1 + c)),
+        lower_arm_L: elbowFlex(rest, "L", 12 + 12 * 0.5 * (1 - cLag)),
+        lower_arm_R: elbowFlex(rest, "R", 12 + 12 * 0.5 * (1 + cLag)),
+        hand_L: [0, 0, -4 + cLag * 4],
+        hand_R: [0, 0, 4 + cLag * 4],
         upper_leg_L: legL.upperLeg,
         upper_leg_R: legR.upperLeg,
         lower_leg_L: legL.lowerLeg,
@@ -750,6 +802,7 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
     evaluate: (p, rest) => {
       const s = sinp(p);
       const c = cosp(p);
+      const cLag = cosp(p, 1, -0.55);
       const bounce = 0.5 * (1 - cosp(p, 2));
       const legL = evalWalkLeg(p, rest, "L", -2, 24, 52, 24, -2.5);
       const legR = evalWalkLeg(p + 0.5, rest, "R", -2, 24, 52, 24, -2.5);
@@ -759,13 +812,15 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         chest: [-1.2 - bounce * 1.5, c * 5.5, c * 2.8],
         upper_chest: [-1.5 - bounce * 1.2, c * 4.0, -c * 1.5],
         neck: [-2, -c * 2, -c * 1],
-        head: [-2.5, -c * 3, -c * 1.5],
+        head: [-2.5, -c * 3, c * 1.2],
         shoulder_L: shoulderPose("L", -3, c * 4),
         shoulder_R: shoulderPose("R", -3, -c * 4),
         upper_arm_L: armRot("L", rest, -74, -c * 14, 2, 0, -3),
         upper_arm_R: armRot("R", rest, -74, c * 14, 2, 0, -3),
-        lower_arm_L: elbowFlex(rest, "L", 8 + 10 * 0.5 * (1 - c)),
-        lower_arm_R: elbowFlex(rest, "R", 8 + 10 * 0.5 * (1 + c)),
+        lower_arm_L: elbowFlex(rest, "L", 12 + 12 * 0.5 * (1 - cLag)),
+        lower_arm_R: elbowFlex(rest, "R", 12 + 12 * 0.5 * (1 + cLag)),
+        hand_L: [0, 0, -4 + cLag * 4],
+        hand_R: [0, 0, 4 + cLag * 4],
         upper_leg_L: legL.upperLeg,
         upper_leg_R: legR.upperLeg,
         lower_leg_L: legL.lowerLeg,
@@ -794,6 +849,7 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
     evaluate: (p, rest) => {
       const s = sinp(p);
       const c = cosp(p);
+      const cLag = cosp(p, 1, -0.40);
       const runBreath = 0.5 * (1 - cosp(p, 2));
       const flight = runBreath * 0.065 - 0.03;
       const legL = evalWalkLeg(p, rest, "L", 10, 38, 72, 32);
@@ -807,10 +863,12 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         head: [-8, -c * 3, 0],
         shoulder_L: shoulderPose("L", 2, c * 8),
         shoulder_R: shoulderPose("R", 2, -c * 8),
-        upper_arm_L: armRot("L", rest, -72, -c * 42 - 8, 12, -6, 2),
-        upper_arm_R: armRot("R", rest, -72, c * 42 - 8, 12, -6, 2),
-        lower_arm_L: forearmPose(rest, "L", 72 + 10 * 0.5 * (1 - c), -6),
-        lower_arm_R: forearmPose(rest, "R", 72 + 10 * 0.5 * (1 + c), -6),
+        upper_arm_L: armRot("L", rest, -66, -c * 38 - 4, 10, -4, 2),
+        upper_arm_R: armRot("R", rest, -66, c * 38 - 4, 10, -4, 2),
+        lower_arm_L: forearmPose(rest, "L", 72 + 12 * 0.5 * (1 - cLag), -4),
+        lower_arm_R: forearmPose(rest, "R", 72 + 12 * 0.5 * (1 + cLag), -4),
+        hand_L: [0, 0, -3 + cLag * 3],
+        hand_R: [0, 0, 3 + cLag * 3],
         upper_leg_L: legL.upperLeg,
         upper_leg_R: legR.upperLeg,
         lower_leg_L: legL.lowerLeg,
@@ -839,18 +897,21 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
     evaluate: (p, rest) => {
       const crouch = smoothPulse(p, 0.14, 0.16) + smoothPulse(p, 0.86, 0.16);
       const air = smoothPulse(p, 0.5, 0.28);
+      const takeoff = smoothPulse(p, 0.30, 0.09);
       const y = -crouch * 0.14 + air * 0.28;
       const kneeBend = crouch * 54 + air * 44;
       const hipBend = crouch * 36 + air * 30;
       const hipsX = crouch * 16 - air * 8;
       const isAirborne = air > 0.08;
-      const clavLift = air * 24 - crouch * 4;
+      const clavLift = air * 20 - crouch * 4;
       const armElev = -66 + air * 94 - crouch * 8;
+      const clavLiftL = adaptiveClavicleLift(rest.restArmElevL, clavLift, armElev);
+      const clavLiftR = adaptiveClavicleLift(rest.restArmElevR, clavLift, armElev);
       const armSwing = isAirborne ? air * 16 : -crouch * 32;
       const armYaw = isAirborne ? 6 : 0;
       const upperLegL = legRot("L", rest, hipBend, 3);
       const upperLegR = legRot("R", rest, hipBend, 3);
-      const footWorldPitch = isAirborne ? air * 12 : 0;
+      const footWorldPitch = isAirborne ? air * 14 + takeoff * 16 : takeoff * 12;
       const rotations: FkPoseMap = {
         hips: [hipsX, 0, 0],
         spine: [crouch * 9 - air * 5, 0, 0],
@@ -858,10 +919,10 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         upper_chest: [crouch * 4 - air * 6.5, 0, 0],
         neck: [-crouch * 5 + air * 3, 0, 0],
         head: [-crouch * 7 + air * 3, 0, 0],
-        shoulder_L: shoulderPose("L", clavLift, 0, -air * 12),
-        shoulder_R: shoulderPose("R", clavLift, 0, -air * 12),
-        upper_arm_L: armRot("L", rest, armElev, armSwing, armYaw, -air * 30, clavLift),
-        upper_arm_R: armRot("R", rest, armElev, armSwing, armYaw, -air * 30, clavLift),
+        shoulder_L: shoulderPose("L", clavLiftL, 0, -air * 12),
+        shoulder_R: shoulderPose("R", clavLiftR, 0, -air * 12),
+        upper_arm_L: armRot("L", rest, armElev, armSwing, armYaw, -air * 30, clavLiftL),
+        upper_arm_R: armRot("R", rest, armElev, armSwing, armYaw, -air * 30, clavLiftR),
         lower_arm_L: forearmPose(rest, "L", 20 + air * 6, -air * 10),
         lower_arm_R: forearmPose(rest, "R", 20 + air * 6, -air * 10),
         upper_leg_L: upperLegL,
@@ -895,9 +956,12 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
     description: "Natural raised-hand greeting wave with relaxed left posture.",
     evaluate: (p, rest) => {
       const wave = sinp(p, 2);
+      const waveLag = sinp(p, 2, -0.55);
       const breathe = sinp(p);
       const upperLegL = legRot("L", rest, 3, 2);
       const upperLegR = legRot("R", rest, 3, 2);
+      const waveArmElev = -10 + wave * 4;
+      const clavLiftL = adaptiveClavicleLift(rest.restArmElevL, 8, waveArmElev);
       const rotations: FkPoseMap = {
         hips: [0, -6 + breathe * 2, 2],
         spine: [breathe * 1.2, 4.5, -2.2 - wave * 0.8],
@@ -905,11 +969,11 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         upper_chest: [-2.0 + breathe * 2.4, 6.0 + wave * 1.5, -2.0 - wave * 1.4],
         neck: [-2, 4, 2],
         head: [-2, 6, 2 + wave * 3],
-        shoulder_L: shoulderPose("L", 8, 0, -18),
+        shoulder_L: shoulderPose("L", clavLiftL, 0, -20),
         shoulder_R: shoulderPose("R", -4, 0, 0),
-        upper_arm_L: armRot("L", rest, -10 + wave * 4, 0, 14, -56, 8),
-        lower_arm_L: forearmPose(rest, "L", 84 + wave * 10, -10),
-        hand_L: [0, wave * 4, -wave * 10],
+        upper_arm_L: armRot("L", rest, waveArmElev, 0, 14, -44, clavLiftL),
+        lower_arm_L: forearmPose(rest, "L", 80 + wave * 10, -14),
+        hand_L: [0, waveLag * 6, -waveLag * 14],
         upper_arm_R: armRot("R", rest, -76, 4, 6, 0, -4),
         lower_arm_R: elbowFlex(rest, "R", 18),
         upper_leg_L: upperLegL,
@@ -952,13 +1016,13 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         chest: [4.5 + guardCrunch * 2.5, twist * 0.50, -twist * 0.10],
         upper_chest: [2.5 + guardCrunch * 2.0, twist * 0.45, twist * 0.08],
         neck: [-4, -twist * 0.4, 0],
-        head: [-6, -twist * 0.5, 0],
+        head: [-7, -twist * 0.55, 0],
         shoulder_L: [0, jab * 8, 4],
         shoulder_R: [0, -cross * 8, -4],
         upper_arm_L: armRot("L", rest, -54 + jab * 46, 14 - jab * 14, 38 + jab * 42, -22 + jab * 8, 4),
-        lower_arm_L: elbowFlex(rest, "L", 84 - jab * 66),
+        lower_arm_L: forearmPose(rest, "L", 84 - jab * 66, -4),
         upper_arm_R: armRot("R", rest, -54 + cross * 46, 14 - cross * 14, 38 + cross * 42, -22 + cross * 8, 4),
-        lower_arm_R: elbowFlex(rest, "R", 84 - cross * 66),
+        lower_arm_R: forearmPose(rest, "R", 84 - cross * 66, -4),
         upper_leg_L: upperLegL,
         upper_leg_R: upperLegR,
         lower_leg_L: [42, 0, 0],
@@ -968,13 +1032,13 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         toe_L: toeCounterBend(0, rest.restToeCounterL),
         toe_R: toeCounterBend(0, rest.restToeCounterR),
       };
-      addFingerCurl(rotations, "L", 64 + jab * 10, rest, {
-        splayDeg: -3,
+      addFingerCurl(rotations, "L", 60 + jab * 10, rest, {
+        splayDeg: -1.5,
         cascade: 0.15,
         thumbCurlScale: 1.05,
       });
-      addFingerCurl(rotations, "R", 64 + cross * 10, rest, {
-        splayDeg: -3,
+      addFingerCurl(rotations, "R", 60 + cross * 10, rest, {
+        splayDeg: -1.5,
         cascade: 0.15,
         thumbCurlScale: 1.05,
       });
@@ -996,8 +1060,8 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
       const d = 0.5 * (1 - cosp(p));
       const hipsX = d * 24;
       const shD = d * 3;
-      const upperLegL = legRot("L", rest, d * 78 + 4, 6);
-      const upperLegR = legRot("R", rest, d * 78 + 4, 6);
+      const upperLegL = legRot("L", rest, d * 78 + 4, 6 + d * 6);
+      const upperLegR = legRot("R", rest, d * 78 + 4, 6 + d * 6);
       const lowerLegX = d * 84 + 6;
       const rotations: FkPoseMap = {
         hips: [hipsX, 0, 0],
@@ -1010,8 +1074,8 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         shoulder_R: shoulderPose("R", shD, 0),
         upper_arm_L: armRot("L", rest, -72 + d * 68, 0, d * 58, -12 * d, shD),
         upper_arm_R: armRot("R", rest, -72 + d * 68, 0, d * 58, -12 * d, shD),
-        lower_arm_L: elbowFlex(rest, "L", 8),
-        lower_arm_R: elbowFlex(rest, "R", 8),
+        lower_arm_L: elbowFlex(rest, "L", 14 + d * 18),
+        lower_arm_R: elbowFlex(rest, "R", 14 + d * 18),
         upper_leg_L: upperLegL,
         upper_leg_R: upperLegR,
         lower_leg_L: [lowerLegX, 0, 0],
@@ -1040,7 +1104,10 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
     evaluate: (p, rest) => {
       const pump = 0.5 * (1 + sinp(p, 2));
       const sway = sinp(p);
-      const clavLift = 15 + pump * 4;
+      const clavLift = 13 + pump * 3;
+      const cheerArmElev = 22 + pump * 12;
+      const clavLiftL = adaptiveClavicleLift(rest.restArmElevL, clavLift, cheerArmElev);
+      const clavLiftR = adaptiveClavicleLift(rest.restArmElevR, clavLift, cheerArmElev);
       const upperLegL = legRot("L", rest, 8 - pump * 4, 4);
       const upperLegR = legRot("R", rest, 8 - pump * 4, 4);
       const lowerLegX = 14 - pump * 6;
@@ -1051,10 +1118,10 @@ export const RIG_ANIMATION_CLIPS: readonly RigAnimationClip[] = [
         upper_chest: [-1.5 - pump * 2.5, sway * 1.5, sway * 1.2],
         neck: [-3 - pump * 2, sway * 2, 0],
         head: [-4 - pump * 2, sway * 4, 0],
-        shoulder_L: shoulderPose("L", clavLift, 0, -14),
-        shoulder_R: shoulderPose("R", clavLift, 0, -14),
-        upper_arm_L: armRot("L", rest, 22 + pump * 12, 0, 14, -36, clavLift),
-        upper_arm_R: armRot("R", rest, 22 + pump * 12, 0, 14, -36, clavLift),
+        shoulder_L: shoulderPose("L", clavLiftL, 0, -14),
+        shoulder_R: shoulderPose("R", clavLiftR, 0, -14),
+        upper_arm_L: armRot("L", rest, cheerArmElev, 0, 14, -36, clavLiftL),
+        upper_arm_R: armRot("R", rest, cheerArmElev, 0, 14, -36, clavLiftR),
         lower_arm_L: forearmPose(rest, "L", 42 - pump * 12, -10),
         lower_arm_R: forearmPose(rest, "R", 42 - pump * 12, -10),
         upper_leg_L: upperLegL,
@@ -1233,12 +1300,70 @@ export function evaluateRigAnimationPose(
   const offX = (rawOff[0] ?? 0) * energy * (params.mirror ? -1 : 1);
   const offY = (rawOff[1] ?? 0) * energy;
   let offZ = (rawOff[2] ?? 0) * energy;
-  if (!params.inPlace && clip.category === "locomotion") {
+  if (!params.inPlace && clip.category === "locomotion" && !clip.hasNativeRootMotion) {
     const strideMeters = clip.id === "athletic_run" ? 2.2 : clip.id === "runway_stride" ? 1.25 : 1.35;
     const linearPhase = phase01 >= 1 && Math.abs(phase01 - 1) < 1e-6 ? 1 : wrappedPhase;
     offZ += (linearPhase - 0.5) * strideMeters * energy;
   }
   const rootOffset: Vec3 = params.inPlace ? [0, offY, 0] : [offX, offY, offZ];
+
+  return { rotations, rootOffset };
+}
+
+/**
+ * Smoothly crossfade between two evaluated animation poses using smoothstep root-offset
+ * interpolation and shortest-arc quaternion slerp across all present bones.
+ */
+export function blendEvaluatedPoses(
+  from: EvaluatedAnimationPose,
+  to: EvaluatedAnimationPose,
+  alpha01: number,
+): EvaluatedAnimationPose {
+  const t = smooth01(alpha01);
+  const rootOffset: Vec3 = [
+    from.rootOffset[0] + (to.rootOffset[0] - from.rootOffset[0]) * t,
+    from.rootOffset[1] + (to.rootOffset[1] - from.rootOffset[1]) * t,
+    from.rootOffset[2] + (to.rootOffset[2] - from.rootOffset[2]) * t,
+  ];
+  const rotations: FkPoseMap = {};
+  const boneNames = new Set([...Object.keys(from.rotations), ...Object.keys(to.rotations)]);
+
+  for (const boneName of boneNames) {
+    const rA = from.rotations[boneName] ?? [0, 0, 0];
+    const rB = to.rotations[boneName] ?? [0, 0, 0];
+    if (t <= 0) {
+      rotations[boneName] = [rA[0], rA[1], rA[2]];
+      continue;
+    }
+    if (t >= 1) {
+      rotations[boneName] = [rB[0], rB[1], rB[2]];
+      continue;
+    }
+    _tmpEuler.set(
+      THREE.MathUtils.degToRad(rA[0]),
+      THREE.MathUtils.degToRad(rA[1]),
+      THREE.MathUtils.degToRad(rA[2]),
+      "XYZ",
+    );
+    _tmpQ1.setFromEuler(_tmpEuler);
+    _tmpEuler.set(
+      THREE.MathUtils.degToRad(rB[0]),
+      THREE.MathUtils.degToRad(rB[1]),
+      THREE.MathUtils.degToRad(rB[2]),
+      "XYZ",
+    );
+    _tmpQ2.setFromEuler(_tmpEuler);
+    if (_tmpQ1.dot(_tmpQ2) < 0) {
+      _tmpQ2.set(-_tmpQ2.x, -_tmpQ2.y, -_tmpQ2.z, -_tmpQ2.w);
+    }
+    _tmpQ1.slerp(_tmpQ2, t);
+    _tmpEuler.setFromQuaternion(_tmpQ1, "XYZ");
+    rotations[boneName] = [
+      THREE.MathUtils.radToDeg(_tmpEuler.x),
+      THREE.MathUtils.radToDeg(_tmpEuler.y),
+      THREE.MathUtils.radToDeg(_tmpEuler.z),
+    ];
+  }
 
   return { rotations, rootOffset };
 }
